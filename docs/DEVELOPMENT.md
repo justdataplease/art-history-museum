@@ -68,6 +68,7 @@ archive/.venv/Scripts/python -m archive.guide build   # data/site/guide: audio g
 archive/.venv/Scripts/python -m archive.phases        # data/site/phases.json: the phases galleries follow
 archive/.venv/Scripts/python -m archive.films fetch   # data/films/films.json: films about each artist, from their Wikipedia articles' links (reads data/site; the articles' links and every answer kept in data/films)
 archive/.venv/Scripts/python -m archive.site films    # hangs them on the artists in data/site/museum.json (archive.site does it too)
+archive/.venv/Scripts/python -m archive.site sizes    # puts wrong sizes right in data/site/museum.json (archive.site does it too): sides swapped, a decimal point lost, and the wrong units listed in archive/size_fixes.json; then archive.guide build
 npm run load-db                                # reads data/site when present
 ```
 
@@ -142,7 +143,9 @@ WikiArt images load from `uploads*.wikiart.org`, allowed in the CSP
 - **What a space costs.** Rooms no open door shows are not drawn (`plan-nav.ts`, `suite-runtime.ts`); on the fast
   tier the rooms take a stand-in environment of their own colours instead of a captured one (`room-env.ts`,
   `quality.ts` `capturesProbe`), and plain materials share one program, so a building needs about 22 programs to
-  start instead of about 50 (each is a freeze in Firefox). A room of a space may hang up to 200 works
+  start instead of about 50 (each is a freeze in Firefox). The rooms' surfaces are drawn once as depth alone before
+  they are shaded (`PlanRooms.tsx` `DepthFirst`): the picture is the same to the pixel, and rooms of columns and
+  coffers take about a tenth less time a frame (the plain ones the same). A room of a space may hang up to 200 works
   (`room-query.ts` `MAX_SPACE_WORKS`), a floor of rooms 120.
 
 - **Rooms that differ** (`layout.ts`): each room has its own width (`SuiteRoom.halfWidth`: the suite's

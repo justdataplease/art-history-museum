@@ -1073,6 +1073,34 @@
   /* a custom room's own row (edit, save, share) under its title: the navigator hangs below it, so the audio guide
      and the hint move down as far */
   .roomed { --floor-toolbar-height: 44px; }
-  .floored :global(.mus-click-to-start) { padding: 24px; text-align: center; }
-  .floored :global(.mus-click-to-start h2) { font-size: 20px; letter-spacing: 0.18em; }
+}
+
+/* The welcome card on a phone, upright or on its side: its words in the middle, clear of the edges, and what would
+   lie over them (the title again, the room navigator, the audio guide) out of the way until the first step. */
+@media (max-width: 640px), (max-height: 500px) and (pointer: coarse) {
+  .welcoming :global(.mus-click-to-start) {
+    padding: 64px 24px 84px;
+    gap: 10px;
+    text-align: center;
+  }
+  .welcoming :global(.mus-click-to-start h2) {
+    text-wrap: balance;
+    font-size: 20px;
+    letter-spacing: 0.18em;
+  }
+  .welcoming :global(.mus-click-to-start p) {
+    line-height: 1.6;
+    letter-spacing: 0.2em;
+  }
+  .welcoming .intro.intro {
+    margin-top: 4px;
+    font-size: 17px;
+    line-height: 1.4;
+    letter-spacing: normal;
+  }
+  .welcoming :global(.mus-guide),
+  .welcoming .placard.placard,
+  .welcoming .roomNav {
+    visibility: hidden;
+  }
 }

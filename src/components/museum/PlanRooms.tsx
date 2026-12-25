@@ -53,6 +53,29 @@ function photoMaterial({ black, gain }: PlanPhoto): THREE.MeshBasicMaterial {
   return m;
 }
 
+/** The building drawn first as depth alone: a room's columns, coffers and walls are one mesh each, in no order of
+ *  distance, so without this much of what is shaded is then covered by something nearer (a seventh of the frame
+ *  in the National Gallery's rooms of columns). Set back a hair, so that the real surface always passes. */
+const depthOnly = (side: THREE.Side) =>
+  new THREE.MeshBasicMaterial({ side, colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+const DEPTH_FRONT = depthOnly(THREE.FrontSide);
+const DEPTH_DOUBLE = depthOnly(THREE.DoubleSide);
+const noRaycast = () => null;
+
+/** (on the eye's own layer: the floor's small reflection and the probes do without) */
+function DepthFirst({ geometry, material }: { geometry: THREE.BufferGeometry; material: THREE.Material }) {
+  return (
+    <mesh
+      geometry={geometry}
+      material={material.side === THREE.DoubleSide ? DEPTH_DOUBLE : DEPTH_FRONT}
+      matrixAutoUpdate={false}
+      layers={1}
+      renderOrder={-1}
+      raycast={noRaycast}
+    />
+  );
+}
+
 /** Whether there is anything of it: an empty part would be drawn by a program of its own (it has no normals). */
 const drawn = (g: THREE.BufferGeometry) => (g.getAttribute("position")?.count ?? 0) > 0;
 
@@ -274,6 +297,9 @@ export function PlanRooms({
       roomState.dim = 1;
       const lib = THREE.UniformsLib as unknown as Record<string, THREE.Texture | undefined>;
       for (const k of ["LTC_FLOAT_1", "LTC_FLOAT_2", "LTC_HALF_1", "LTC_HALF_2"]) lib[k]?.dispose();
+      // (shared by every visit: each renderer that drew them listens for their disposal, and would be kept by it)
+      DEPTH_FRONT.dispose();
+      DEPTH_DOUBLE.dispose();
     },
     []
   );
@@ -309,6 +335,9 @@ export function PlanRooms({
                 groups.current[i] = el;
               }}
             >
+            {([[g.walls, m.wall], [g.ceiling, m.ceiling], [g.trim, m.trim], [g.gilt, m.gilt], [g.marble, m.marble], [g.paint, m.paint]] as const).map(
+              ([geometry, material], k) => drawn(geometry) && <DepthFirst key={k} geometry={geometry} material={material} />
+            )}
             <mesh geometry={g.walls} material={m.wall} matrixAutoUpdate={false} renderOrder={far} />
             <mesh geometry={g.ceiling} material={m.ceiling} matrixAutoUpdate={false} renderOrder={far} />
             {drawn(g.trim) && <mesh geometry={g.trim} material={m.trim} matrixAutoUpdate={false} renderOrder={near} />}

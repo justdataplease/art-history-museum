@@ -103,8 +103,19 @@
 }
 
 .credit[data-visible="true"],
-.root[data-ready="true"]:hover .credit,
-.root[data-ready="true"]:focus-within .credit {
+.root[data-ready="true"]:not([data-touch="true"]):hover .credit {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  pointer-events: auto;
+  transition:
+    opacity 0.7s ease,
+    transform 0.7s ease,
+    visibility 0s;
+}
+/* (a tap leaves both the hover and the focus behind, and the card would stay up: hover is a mouse's, focus the
+   keyboard's; on its own, so that a browser without :has keeps the rule above) */
+.root[data-ready="true"]:has(:focus-visible) .credit {
   opacity: 1;
   visibility: visible;
   transform: none;

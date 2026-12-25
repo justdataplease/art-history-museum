@@ -2811,6 +2811,20 @@ button {
   text-wrap: balance;
   opacity: 0.55;
 }
+/* (beside the music button in the corner, not under it; from 641 to 880 px, and on touch screens, the button sits
+   higher up) */
+@media (min-width: 881px) {
+  .mus-click-to-start .mus-start-credit {
+    left: 80px;
+    right: 80px;
+  }
+}
+@media (max-width: 640px) and (pointer: fine) {
+  .mus-click-to-start .mus-start-credit {
+    left: 62px;
+    right: 62px;
+  }
+}
 
 /* ============================= INSPECT PANEL ============================= */
 

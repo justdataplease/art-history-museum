@@ -720,7 +720,7 @@ export function MuseumApp({
   const dpr = useMemo(() => [Math.min(1, dprCap), dprCap] as [number, number], [dprCap]);
 
   return (
-    <div className={`mus-root${artist.gallery ? ` ${styles.floored}` : ""}${artist.room ? ` ${styles.roomed}` : ""}${hud ? "" : ` ${styles.hudOff}`}`}>
+    <div className={`mus-root${artist.gallery ? ` ${styles.floored}` : ""}${artist.room ? ` ${styles.roomed}` : ""}${hud ? "" : ` ${styles.hudOff}`}${showStart && !stepped ? ` ${styles.welcoming}` : ""}`}>
       <Canvas
         shadows={false}
         frameloop={live ? "demand" : "never"}
@@ -1117,7 +1117,7 @@ export function MuseumApp({
         touch={touch}
       />
 
-      <MuseumAudio era={theme.era} period={artist.periodSlug} started={doorsOpen} inspecting={!!inspect} />
+      <MuseumAudio era={theme.era} period={artist.periodSlug} started={doorsOpen} welcome={!stepped} inspecting={!!inspect} />
 
       <FxGate
         ready={doorsOpen && arrived}

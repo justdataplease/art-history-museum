@@ -96,8 +96,8 @@ plan", "A real ceiling, photographed"); the steps are in the recreate-a-space sk
 ## The National Gallery, London (`national-gallery-barry`)
 
 Fifteen rooms of the main floor: the Central Hall, the Barry Rooms and their neighbours (32 to 41), the Wohl
-Galleries (43 to 45) and Room 46, from the gallery's own map scaled by OpenStreetMap. 216 works: 181 in the rooms the
-gallery's site lists them in, 35 more of its collection filling the walls round them.
+Galleries (43 to 45) and Room 46, from the gallery's own map scaled by OpenStreetMap. 216 works: 182 in the rooms the
+gallery's site lists them in, 34 more of its collection filling the walls round them.
 
 - [x] The octagon under its dome: the measures from five photographs fitted together, the dome itself a photograph
       from the middle of the floor. The four arms under coffered vaults behind black marble columns with modelled
@@ -105,9 +105,8 @@ gallery's site lists them in, 35 more of its collection filling the walls round 
 - [ ] One photographed relief stands over the ends of three of the arms (each real one is different).
 - [ ] No photograph found of Rooms 39, 41 and 46: their looks are taken from the rooms beside them.
 - [ ] The Central Hall is sparse: the collection holds seven of its works.
-- [ ] Eight listed works find no wall: three of Corot's Four Times of Day (Room 40), Panini's Roman Ruins (37), two
-      Guardis (33), Reni's Adoration (too tall for Room 32 as built) and Seurat's Bec du Hoc, whose size
-      in the data is ten times too large (816 by 648 cm for 81.6 by 64.8): correct it at the source.
+- [ ] Seven listed works find no wall: three of Corot's Four Times of Day (Room 40), Panini's Roman Ruins (37), two
+      Guardis (33) and Reni's Adoration (too tall for Room 32 as built).
 - [ ] Private loans the gallery shows (a Monet Grainstack, Waterlilies and Still Life, a Cézanne) are not in the
       collection, and no other museum's version stands in for them.
 - [ ] Heights other than the octagon's are judged from photographs, not measured.

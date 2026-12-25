@@ -116,6 +116,7 @@ export function MuseumAudio({
   era,
   period,
   started,
+  welcome,
   inspecting,
 }: {
   era: EraKey;
@@ -123,6 +124,8 @@ export function MuseumAudio({
   period?: string;
   /** The visitor has arrived (the doors have opened). */
   started: boolean;
+  /** The welcome card is up, before the first step: the caption waits for it to go. */
+  welcome: boolean;
   /** A painting is open in the inspect view: duck the music. */
   inspecting: boolean;
 }) {
@@ -131,8 +134,10 @@ export function MuseumAudio({
   const [unavailable, setUnavailable] = useState(false);
   const [current, setCurrent] = useState<Track | null>(null);
   const [creditVisible, setCreditVisible] = useState(false);
+  const [byTouch, setByTouch] = useState(false); // what last came over the control: a finger does not hover
 
   const startedRef = useRef(started);
+  const welcomeRef = useRef(welcome);
   const inspectingRef = useRef(inspecting);
   const mutedRef = useRef(false);
   const ctrlRef = useRef<Controller | null>(null);
@@ -140,6 +145,7 @@ export function MuseumAudio({
 
   const showCredit = useCallback((track: Track) => {
     setCurrent(track);
+    if (welcomeRef.current) return; // shown when the visitor steps in (below)
     setCreditVisible(true);
     if (creditTimer.current) clearTimeout(creditTimer.current);
     creditTimer.current = setTimeout(() => setCreditVisible(false), CREDIT_MS);
@@ -444,6 +450,14 @@ export function MuseumAudio({
     };
   }, [era, period, showCredit]);
 
+  // The caption waits while the welcome card is up (on a phone it would lie over its words), then has its time.
+  const waiting = useRef(welcome);
+  useEffect(() => {
+    welcomeRef.current = welcome;
+    if (waiting.current && !welcome && current) showCredit(current);
+    waiting.current = welcome;
+  }, [welcome, current, showCredit]);
+
   // Mirror props for the engine and reconcile.
   useEffect(() => {
     startedRef.current = started;
@@ -500,6 +514,8 @@ export function MuseumAudio({
       className={`mus-music ${styles.root}`}
       data-ready={started ? "true" : "false"}
       data-inspecting={inspecting ? "true" : "false"}
+      data-touch={byTouch ? "true" : "false"}
+      onPointerEnter={(e) => setByTouch(e.pointerType === "touch")}
     >
       <button
         type="button"
