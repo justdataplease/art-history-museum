@@ -33,7 +33,7 @@
 
 import * as THREE from "three";
 import { pathDistance, roomAt, type GalleryLayout, type Placement } from "./layout";
-import { planZoneTrack } from "./plan-nav";
+import { inSight, planSight, planZoneTrack, type Sight } from "./plan-nav";
 import type { LightPlan } from "./exhibit-geometry";
 import type { ExhibitLights } from "./exhibit-lights";
 
@@ -76,7 +76,7 @@ export const FULL_REACH = 1;
 export const LITE_REACH = 2;
 /** A real building's plan (plan-nav.ts): its rooms' architecture is drawn this many doors and bays away (a long
  *  gallery is one room, so all of it), its works hung as frame and canvas one bay further than a suite's. */
-export const PLAN_ARCH_REACH = 2;
+export const PLAN_ARCH_REACH = 5;
 export const PLAN_LITE_REACH = 2;
 /** A plan's rooms are lit from above by their glass, the spots only lifting the pictures a little: a third of a
  *  suite's pool is enough (each light costs every lit pixel). */
@@ -163,6 +163,11 @@ export class SuiteRuntime {
   private slots: Slot[] = [];
   private heads: Head[] = [];
   private lastPlan: P3 | null = null;
+  /** A plan's rooms in sight from the last viewpoint (null: before the first), the groups drawn for each, and
+   *  whether all of them are shown regardless. */
+  private sight: (Sight | null)[] | null = null;
+  private shellGroups = new Set<{ shell: number; group: THREE.Object3D }>();
+  private all = false;
   private focus: string | null = null;
   private open = false;
   private room = 0;
@@ -304,12 +309,36 @@ export class SuiteRuntime {
     return d <= FULL_REACH ? "full" : d <= PLAN_LITE_REACH ? "lite" : null;
   }
 
-  /** A plan's rooms whose architecture is drawn now (by their place in the plan). */
-  shellsShown(): boolean[] {
+  /** A plan's rooms whose architecture may be drawn now (by their place in the plan): those this many doors away at
+   *  most (of them, what no door shows is hidden as the visitor walks). */
+  shellsShown(reach = PLAN_ARCH_REACH): boolean[] {
     const plan = this.layout.plan;
     if (!plan) return [];
     const here = plan.zones[this.room]?.shell;
-    return plan.shells.map((sh) => sh.index === here || sh.zones.some((z) => (plan.hops[this.room]?.[z] ?? Infinity) <= PLAN_ARCH_REACH));
+    return plan.shells.map((sh) => sh.index === here || sh.zones.some((z) => (plan.hops[this.room]?.[z] ?? Infinity) <= reach));
+  }
+
+  /** A plan's room's architecture (or its floor), hidden while no door shows it. */
+  attachShell(shell: number, group: THREE.Object3D): () => void {
+    const item = { shell, group };
+    this.shellGroups.add(item);
+    this.showShells();
+    return () => {
+      this.shellGroups.delete(item);
+    };
+  }
+
+  /** Everything around the visitor drawn, in sight or not (a probe looks from elsewhere), until called off. */
+  showAll(on: boolean): void {
+    this.all = on;
+    this.showShells();
+  }
+
+  private showShells(): void {
+    for (const { shell, group } of this.shellGroups) {
+      const show = this.all || !this.sight || this.sight[shell] !== null;
+      if (group.visible !== show) group.visible = show;
+    }
   }
 
   /** First cross wall of the room AO's window (CROSS_SLOTS walls from here). */
@@ -630,10 +659,16 @@ export class SuiteRuntime {
    */
   private cull(p: P3): void {
     if (!this.suite) return;
-    if (this.layout.plan) {
-      // a plan's rooms: whatever is hung shows (its doors are not tested)
+    const plan = this.layout.plan;
+    if (plan) {
+      // a plan's rooms: those in sight through the open doors, and in them the works a doorway shows
+      const sight = planSight(plan, p.x, p.z);
+      this.sight = sight;
+      this.showShells();
       for (const e of this.exhibits) {
-        const show = this.lodOf(e.placement.room) !== null;
+        const show =
+          this.lodOf(e.placement.room) !== null &&
+          inSight(sight[plan.zones[e.placement.room].shell], p.x, p.z, e.wall[0], e.wall[1], CULL_MARGIN * 3);
         e.seen = show;
         if (e.group && e.group.visible !== show) e.group.visible = show;
       }

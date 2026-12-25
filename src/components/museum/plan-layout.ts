@@ -4,7 +4,7 @@
 // on its free-standing wall), the rest fill the walls in their order from one end of the room to the other.
 
 import type { Painting } from "@/lib/types";
-import type { Space, SpaceRoom, SpaceSide } from "@/lib/spaces";
+import { runsAlongX, type Space, type SpaceRoom, type SpaceSide } from "@/lib/spaces";
 import {
   BODY_RADIUS,
   EYE,
@@ -26,6 +26,7 @@ import {
   type SuiteRoom,
 } from "./layout";
 import {
+  passOf,
   planRoutes,
   type Box,
   type PlanArch,
@@ -53,6 +54,8 @@ export interface PlanOptions {
 const AIR = 1.1;
 const DOOR_CLEAR = 0.55;
 const CORNER_CLEAR = 0.7;
+/** The size of a work's label on the wall across a cut corner. */
+const SLANT_LABEL = 0.5;
 /** A shut door's depth (the wall it stands in), and an entrance's. */
 const SHUT_DEPTH = 0.9;
 /** The columns under an arch across a gallery, two a side one behind the other along it: their radius, how far
@@ -64,6 +67,8 @@ export const COLUMN = { r: 0.34, out: 1.6, apart: 1.9, entablature: 1.45, reach:
 /** A bay of marble beside an arch's columns (two pilasters, a niche): how far from the arch along the wall, and
  *  half its width. */
 export const NICHE = { off: 7.0, half: 1.35 };
+/** The same under a plain band of the vault: half its width, half the band's. */
+export const NICHE_BAND = { half: 1.2, depth: 1.35 };
 
 const OPPOSITE: Record<Side, Side> = { n: "s", s: "n", w: "e", e: "w" };
 /** The way a wall's face looks (into its room), as a turn about y (Placement.rotationY). */
@@ -72,6 +77,35 @@ const FACING: Record<Side, number> = { n: 0, w: Math.PI / 2, s: Math.PI, e: -Mat
 const T_SIGN: Record<Side, 1 | -1> = { n: 1, s: -1, w: -1, e: 1 };
 
 const horizontal = (s: Side) => s === "n" || s === "s";
+
+/** Columns in a doorway (SpaceDoor.order): their radius, how far their axis stands in from the jamb (the outer and,
+ *  across a beam, the inner one), what stays between the inmost column's plinth and the clear way. */
+export const SCREEN = { r: 0.27, first: 0.42, second: 0.95, plinth: 0.36 };
+/** Half the clear way between a doorway's columns. */
+const screenPass = (order: "arch" | "beam" | undefined, half: number) =>
+  order ? half - SCREEN.first - (order === "beam" ? SCREEN.second : 0) - SCREEN.plinth : half;
+
+/** The slanting wall across a cut corner of a room, as a frame for its works: where it starts, the works' local +x
+ *  along it, the way it faces, its length. */
+export interface Slant {
+  ox: number;
+  oz: number;
+  tx: number;
+  tz: number;
+  ry: number;
+  len: number;
+}
+export function slants(b: { x0: number; x1: number; z0: number; z1: number }, c: number): Slant[] {
+  if (!(c > 0)) return [];
+  const k = Math.SQRT1_2;
+  const len = c * Math.SQRT2;
+  return [
+    { ox: b.x0, oz: b.z0 + c, tx: k, tz: -k, ry: Math.PI / 4, len },
+    { ox: b.x1 - c, oz: b.z0, tx: k, tz: k, ry: -Math.PI / 4, len },
+    { ox: b.x1, oz: b.z1 - c, tx: -k, tz: k, ry: (-3 * Math.PI) / 4, len },
+    { ox: b.x0 + c, oz: b.z1, tx: -k, tz: -k, ry: (3 * Math.PI) / 4, len },
+  ];
+}
 
 /** A stretch of wall works may hang on: in a zone, on one of its sides (or on a free-standing wall's face), from
  *  a to b along the wall (x or z), the wall's face at `plane`. */
@@ -83,6 +117,8 @@ interface Run {
   plane: number;
   /** A free-standing wall's face; `pinsOnly`: only works pinned to it hang there. */
   wall?: string;
+  /** The wall across a cut corner: `a` and `b` are then metres along it. */
+  slant?: Slant;
   pinsOnly?: boolean;
   /** How high the wall is here. */
   top: number;
@@ -148,8 +184,9 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
     name: r.name,
     x0: r.x0, x1: r.x1, z0: r.z0, z1: r.z1,
     height: r.h,
+    corner: r.corner ?? 0,
     zones: [],
-    alongX: r.x1 - r.x0 > r.z1 - r.z0,
+    alongX: runsAlongX(r),
     rail: opts.rails?.[index] ?? { inset: TRACK_INSET, y: r.h - TRACK_DROP },
   }));
   const zones: PlanZone[] = [];
@@ -173,7 +210,7 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
       if (k > 0) open[first] = true;
       if (k < n - 1) open[lastSide] = true;
       const index = zones.length;
-      zones.push({ ...box, index, shell: si, open });
+      zones.push({ ...box, ...(r.corner && n === 1 ? { cut: r.corner } : {}), index, shell: si, open });
       sh.zones.push(index);
       if (i > 0) {
         // the bay line between this zone and the one before it
@@ -228,6 +265,7 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
     const door: PlanDoor = {
       a, b, side: d.side, at: d.at, half, height: d.h,
       arch: d.arch ? Math.min(half * 0.9, d.h - 2.4) : 0, box, bay: false, window: !!d.window && !to,
+      ...(d.order ? { order: d.order, pass: screenPass(d.order, half), text: d.text } : {}),
     };
     doors.push(door);
     if (d.entrance && !entry) {
@@ -263,7 +301,7 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
   space.rooms.forEach((r, si) => {
     const sh = shells[si];
     // at each bay line, or where the space says
-    const lines: { at: number; marble?: string }[] =
+    const lines: { at: number; marble?: string; plain?: boolean }[] =
       r.arches === "bays"
         ? sh.zones.slice(1).map((zi) => {
             const a = zones[zi];
@@ -277,8 +315,23 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
     const plinth = r.look?.room?.pedestal?.height ?? 0;
     const lo = sh.alongX ? r.z0 : r.x0;
     const hi = sh.alongX ? r.z1 : r.x1;
+    const banded = lines.some((l) => l.plain);
+    /** A bay of marble on one of the long walls, unless a door stands there. */
+    const niche = (wall: number, mid: number, wide: number) => {
+      const side: Side = sh.alongX ? (wall < 0 ? "n" : "s") : wall < 0 ? "w" : "e";
+      const ends = sh.alongX ? [r.x0, r.x1] : [r.z0, r.z1];
+      if (mid - wide < ends[0] + 1 || mid + wide > ends[1] - 1) return;
+      const face = faceOf(sh, side);
+      const door = doors.some((d) => !d.bay && Math.abs(d.at - mid) < d.half + wide + 0.35 && (horizontal(d.side) ? Math.min(Math.abs(d.box.z0 - face), Math.abs(d.box.z1 - face)) : Math.min(Math.abs(d.box.x0 - face), Math.abs(d.box.x1 - face))) < 0.08 && horizontal(d.side) === horizontal(side));
+      if (!door) niches.push({ shell: si, side, at: round(mid), half: wide, height: top });
+    };
     for (const line of lines) {
       const at = line.at;
+      if (line.plain) {
+        arches.push({ shell: si, at, half, spring: r.h, rise: 0, depth: NICHE_BAND.depth, plain: true });
+        if (r.look?.room?.nicheBays) for (const wall of [-1, 1]) niche(wall, at, NICHE_BAND.half);
+        continue;
+      }
       arches.push({ shell: si, at, half, spring: r.h, rise: Math.min(half, half * COLUMN.rise), depth: COLUMN.apart / 2 + 0.4, marble: line.marble });
       for (const wall of [-1, 1]) {
         const across = wall < 0 ? lo + COLUMN.out : hi - COLUMN.out;
@@ -299,16 +352,8 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
             ...(sh.alongX ? { x0: a0, x1: a1, z0: c0, z1: c1 } : { x0: c0, x1: c1, z0: a0, z1: a1 }),
           });
         }
-        // a bay of marble with a niche either side of the columns
-        if (r.look?.room?.nicheBays) {
-          const side: Side = sh.alongX ? (wall < 0 ? "n" : "s") : wall < 0 ? "w" : "e";
-          const ends = sh.alongX ? [r.x0, r.x1] : [r.z0, r.z1];
-          for (const s of [-1, 1]) {
-            const mid = at + s * NICHE.off;
-            if (mid - NICHE.half < ends[0] + 1 || mid + NICHE.half > ends[1] - 1) continue;
-            niches.push({ shell: si, side, at: round(mid), half: NICHE.half, height: top });
-          }
-        }
+        // a bay of marble with a niche either side of the columns (or under the plain bands between the arches)
+        if (r.look?.room?.nicheBays && !banded) for (const s of [-1, 1]) niche(wall, at + s * NICHE.off, NICHE.half);
       }
     }
   });
@@ -319,12 +364,14 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
     return {
       x0: z.x0 + (z.open.w ? 0 : m), x1: z.x1 - (z.open.e ? 0 : m),
       z0: z.z0 + (z.open.n ? 0 : m), z1: z.z1 - (z.open.s ? 0 : m),
+      // (as far from a slanting wall as from the others)
+      ...(z.cut ? { cut: Math.max(0.01, z.cut - m * (2 - Math.SQRT2)) } : {}),
     };
   });
-  const clear: PlanLayout["clear"] = zones.map((z) => ({ box: { x0: z.x0, x1: z.x1, z0: z.z0, z1: z.z1 }, top: Infinity }));
+  const clear: PlanLayout["clear"] = zones.map((z) => ({ box: { x0: z.x0, x1: z.x1, z0: z.z0, z1: z.z1, ...(z.cut ? { cut: z.cut } : {}) }, top: Infinity }));
   for (const d of doors) {
     if (d.bay) continue;
-    const slim = d.half - BODY_RADIUS;
+    const slim = passOf(d) - BODY_RADIUS;
     const ma = margin(zones[d.a].shell) + 0.05;
     if (d.b < 0) {
       if (d !== entryDoor) continue;
@@ -356,17 +403,20 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
   }
   const { hops, via } = planRoutes(zones.length, doors);
   const shrines: PlanShrine[] = [];
+  const gratings: PlanLayout["gratings"] = space.rooms.flatMap((r, shell) => (r.gratings ? [{ shell, ...r.gratings }] : []));
+  const screens: PlanLayout["screens"] = space.rooms.flatMap((r, shell) => (r.screen ? [{ shell, ...r.screen }] : []));
   const photos: PlanPhoto[] = (space.photos ?? []).flatMap((p) => {
     const sh = shellOf(p.room);
     const three = (v: number | [number, number, number] | undefined, d: number): [number, number, number] => (Array.isArray(v) ? v : [v ?? d, v ?? d, v ?? d]);
     return sh
-      ? [{ shell: sh.index, src: p.src, size: p.size, eye: p.eye, yaw: p.yaw, pitch: p.pitch, roll: p.roll, fov: p.fov, black: three(p.black, 0), gain: three(p.gain, 1), on: p.on }]
+      ? [{ shell: sh.index, src: p.src, size: p.size, eye: p.eye ?? [0, 0, 0], yaw: p.yaw ?? 0, pitch: p.pitch ?? 0, roll: p.roll ?? 0, fov: p.fov ?? 60, tile: p.tile, black: three(p.black, 0), gain: three(p.gain, 1), on: p.on }]
       : [];
   });
-  const plan: PlanLayout = { id: space.id, shells, zones, doors, partitions, columns, arches, niches, shrines, photos, entry, allowed, clear, hops, via };
+  const plan: PlanLayout = { id: space.id, shells, zones, doors, partitions, columns, arches, niches, shrines, gratings, screens, photos, entry, allowed, clear, hops, via };
 
   // ---- the walls works hang on: each zone's sides, less its doors, its corners, the columns and niches, and
-  // where a free-standing wall meets them
+  // where a free-standing wall meets them (as high as the wall's own entablature)
+  const wallTop = (si: number) => shells[si].height - (space.rooms[si].look?.room?.entablature?.height ?? 0);
   const runs: Run[] = [];
   for (const z of zones) {
     const sh = shells[z.shell];
@@ -374,7 +424,7 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
       if (z.open[side]) continue;
       const along = horizontal(side);
       // closed corners keep some wall clear; an open end (the next bay) half the air between works
-      const endClear = (end: Side) => (z.open[end] ? AIR / 2 : CORNER_CLEAR);
+      const endClear = (end: Side) => (z.open[end] ? AIR / 2 : (z.cut ?? 0) + (z.cut ? CORNER_CLEAR / 2 : CORNER_CLEAR));
       const lo = (along ? z.x0 : z.z0) + endClear(along ? "w" : "n");
       const hi = (along ? z.x1 : z.z1) - endClear(along ? "e" : "s");
       const holes: [number, number][] = [];
@@ -386,9 +436,10 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
         const near = (za.shell === z.shell && d.side === side) || (zb && zb.shell === z.shell && OPPOSITE[d.side] === side);
         if (near) holes.push([d.at - d.half - DOOR_CLEAR, d.at + d.half + DOOR_CLEAR]);
       }
+      for (const s of screens) if (s.shell === z.shell && s.side === side) holes.push([Math.min(...s.at) - 0.6, Math.max(...s.at) + 0.6]);
       // the long walls stay clear behind an arch's columns, and where a bay of marble stands
       if (along === sh.alongX) {
-        for (const a of arches) if (a.shell === z.shell) holes.push([a.at - COLUMN.apart / 2 - COLUMN.plinth - 0.5, a.at + COLUMN.apart / 2 + COLUMN.plinth + 0.5]);
+        for (const a of arches) if (a.shell === z.shell && !a.plain) holes.push([a.at - COLUMN.apart / 2 - COLUMN.plinth - 0.5, a.at + COLUMN.apart / 2 + COLUMN.plinth + 0.5]);
       }
       for (const n of niches) if (n.shell === z.shell && n.side === side) holes.push([n.at - n.half - 0.45, n.at + n.half + 0.45]);
       // a free-standing wall that meets this one
@@ -399,8 +450,12 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
         if (Math.abs(touch - face) < 0.08) holes.push(along ? [w.x0 - 0.5, w.x1 + 0.5] : [w.z0 - 0.5, w.z1 + 0.5]);
       }
       for (const [a, b] of cut([lo, hi], holes)) {
-        if (b - a >= 1.2) runs.push({ zone: z.index, side, a, b, plane: face, top: sh.height, hung: [] });
+        if (b - a >= 1.2) runs.push({ zone: z.index, side, a, b, plane: face, top: wallTop(z.shell), hung: [] });
       }
+    }
+    // the walls across its cut corners
+    for (const slant of slants(z, z.cut ?? 0)) {
+      if (slant.len > 1.6) runs.push({ zone: z.index, side: "n", a: 0.06, b: slant.len - 0.06, plane: 0, slant, top: wallTop(z.shell), hung: [] });
     }
   }
   // a free-standing wall's two long faces (the works pinned to them; the room's own, where it says so)
@@ -455,7 +510,7 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
       }
       // a room's wall "n" is hung as side n; a free-standing wall's face looking north is hung as on a south wall
       const side: Side = pin.wall ? OPPOSITE[pin.side] : pin.side;
-      const cands = mine.filter((r) => r.side === side && (pin.wall ? r.wall === pin.wall : !r.wall));
+      const cands = mine.filter((r) => r.side === side && !r.slant && (pin.wall ? r.wall === pin.wall : !r.wall));
       if (!cands.length) {
         free.push(hw);
         continue;
@@ -473,22 +528,29 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
       if (pin.shrine) shrineOf.add(hw.painting);
       taken.push({ side, wall: pin.wall, a: at - before - AIR, b: at + after + AIR });
     }
+    // what the museum itself hangs here comes before what only fills the walls round it
+    const own = new Set(room.works ?? []);
+    const isOwn = (hw: Hung) => own.has(keyOf(hw.painting));
+    if (own.size) free.sort((p, q) => Number(isOwn(q)) - Number(isOwn(p)) || p.order - q.order);
     // what is left of each run either side of the pinned works hangs the others
     const open: Run[] = [];
     for (const r of mine) {
       if (r.pinsOnly) continue;
-      const holes = taken.filter((k) => k.side === r.side && k.wall === r.wall).map((k): [number, number] => [k.a, k.b]);
+      const holes = r.slant ? [] : taken.filter((k) => k.side === r.side && k.wall === r.wall).map((k): [number, number] => [k.a, k.b]);
       for (const [a, b] of cut([r.a, r.b], holes)) if (b - a >= 1.2) open.push({ ...r, a, b, hung: [] });
     }
 
     // each zone its share of the others, by the wall it has; the largest first, each on the run with most room
     const order = sh.zones;
-    const room_ = (r: Run) => r.b - r.a - r.hung.reduce((s, hw) => s + hw.left + hw.right + AIR, 0);
+    const air = room.air ?? AIR;
+    const room_ = (r: Run) => r.b - r.a - r.hung.reduce((s, hw) => s + hw.left + hw.right + air, 0);
     const capacity = order.map((zi) => open.filter((r) => r.zone === zi).reduce((s, r) => s + (r.b - r.a), 0));
     const total = capacity.reduce((s, c) => s + c, 0) || 1;
     const fitsOn = (hw: Hung, r: Run) => {
       const tall = (x: Hung) => x.h + 2 * frameAllowance(x.w, x.h);
-      return room_(r) >= hw.left + hw.right && (hw.over ? tall(hw) + tall(hw.over) + 1.2 : tall(hw) + 0.6) <= r.top;
+      // (across a cut corner a work hangs alone, its label small beside it)
+      const wide = r.slant ? hw.left + hw.w / 2 + labelReach(hw.w, hw.h, SLANT_LABEL) : hw.left + hw.right;
+      return room_(r) >= wide && !(r.slant && r.hung.length) && (hw.over ? tall(hw) + tall(hw.over) + 1.2 : tall(hw) + 0.6) <= r.top;
     };
     let at = 0;
     let carried = 0;
@@ -496,9 +558,9 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
       const zoneRuns = open.filter((r) => r.zone === zi);
       carried += (free.length * capacity[k]) / total;
       const take = k === order.length - 1 ? free.length - at : Math.max(0, Math.round(carried) - at);
-      const batch = stacked(free.slice(at, at + take), sh.height, room.rows === 2, minBottomOf(room));
+      const batch = stacked(free.slice(at, at + take), wallTop(si), room.rows === 2, minBottomOf(room));
       at += take;
-      for (const hw of [...batch].sort((p, q) => q.left + q.right - (p.left + p.right))) {
+      for (const hw of [...batch].sort((p, q) => Number(isOwn(q)) - Number(isOwn(p)) || q.left + q.right - (p.left + p.right))) {
         let best: Run | null = null;
         for (const r of zoneRuns) if (fitsOn(hw, r) && (!best || room_(r) > room_(best))) best = r;
         // no room in this bay: the next bays' walls
@@ -532,21 +594,26 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
     const along = horizontal(r.side);
     const minBottom = minBottomOf(room);
     const hang = (hw: Hung, c: number, y: number) => {
-      const nx = Math.sin(FACING[r.side]);
-      const nz = Math.cos(FACING[r.side]);
+      const facing = r.slant ? r.slant.ry : FACING[r.side];
+      const nx = Math.sin(facing);
+      const nz = Math.cos(facing);
+      const px = r.slant ? r.slant.ox + r.slant.tx * c : along ? c : r.plane;
+      const pz = r.slant ? r.slant.oz + r.slant.tz * c : along ? r.plane : c;
       const pl: Placement = {
         painting: hw.painting,
-        position: [round((along ? c : r.plane) + nx * WALL_GAP), round(y), round((along ? r.plane : c) + nz * WALL_GAP)],
-        rotationY: FACING[r.side],
+        position: [round(px + nx * WALL_GAP), round(y), round(pz + nz * WALL_GAP)],
+        rotationY: facing,
         w: hw.w,
         h: hw.h,
         room: r.zone,
-        label: 1,
+        label: r.slant ? SLANT_LABEL : 1,
       };
       placements.push(pl);
       if (shrineOf.has(hw.painting)) shrines.push({ x: pl.position[0], y: pl.position[1], z: pl.position[2], rotationY: pl.rotationY, w: hw.w, h: hw.h, shell: sh.index });
     };
     const place = (hw: Hung, c: number) => {
+      // (behind its glass a work hangs over the heads of a crowd)
+      if (shrineOf.has(hw.painting)) return hang(hw, c, 2.05);
       if (!hw.over) return hang(hw, c, Math.max(EYE, hw.h / 2 + minBottom));
       const up = hw.over;
       const small = hw.h <= STACK.h && up.h <= STACK.h;
@@ -561,13 +628,13 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
     const rest = r.hung.filter((hw) => hw.at === undefined);
     if (!rest.length) continue;
     // in the works' order along the room (a side wall), or left to right (an end wall)
-    const sideWall = along === sh.alongX;
+    const sideWall = along === sh.alongX && !r.slant;
     const dir = sideWall ? flow(sh, room) : t;
     rest.sort((p, q) => (p.order - q.order) * dir);
     // now in increasing coordinate; each work's footprint below and above its centre
     const lo = (hw: Hung) => (t > 0 ? hw.left : hw.right);
-    const hi = (hw: Hung) => (t > 0 ? hw.right : hw.left);
-    const used = rest.reduce((s, hw) => s + hw.left + hw.right, 0);
+    const hi = (hw: Hung) => (r.slant ? hw.w / 2 + labelReach(hw.w, hw.h, SLANT_LABEL) : t > 0 ? hw.right : hw.left);
+    const used = rest.reduce((s, hw) => s + lo(hw) + hi(hw), 0);
     const span = r.b - r.a;
     const gap = rest.length > 1 ? Math.min(3.2, (span - used) / (rest.length - 1)) : 0;
     let cursor = r.a + (span - used - gap * (rest.length - 1)) / 2;
@@ -613,7 +680,7 @@ export function buildPlanLayout(space: Space, paintings: Painting[], opts: PlanO
       const reach = Math.max(w, d) / 2 + 1.3;
       if (partitions.some((p) => p.shell === z.shell && cx > p.x0 - reach && cx < p.x1 + reach && cz > p.z0 - reach && cz < p.z1 + reach)) continue;
       // not across an arch's columns
-      if (arches.some((a) => a.shell === z.shell && Math.abs((sh.alongX ? cx : cz) - a.at) < d / 2 + a.depth + 1.5)) continue;
+      if (arches.some((a) => a.shell === z.shell && !a.plain && Math.abs((sh.alongX ? cx : cz) - a.at) < d / 2 + a.depth + 1.5)) continue;
       const top = sizes.top?.[index];
       furniture.push({
         kind: "centre", index, position: [round(cx), round(cz)], rotation: sh.alongX ? Math.PI / 2 : 0, size: [w, d],

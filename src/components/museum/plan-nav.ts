@@ -14,6 +14,8 @@ export interface Box {
   x1: number;
   z0: number;
   z1: number;
+  /** Its four corners cut off, this far along each side from the corner (an octagon). */
+  cut?: number;
 }
 
 /** The four walls of a room: n (z0, facing +z), s (z1, facing −z), w (x0, facing +x), e (x1, facing −x). */
@@ -46,7 +48,17 @@ export interface PlanDoor {
   bay: boolean;
   /** Not a door but a window to the outside: glazed, daylight behind it. */
   window?: boolean;
+  /** Columns stand in the opening: a pair at each jamb, one behind the other, carrying an arch ("arch"), or four
+   *  across it under a straight beam ("beam"). `half` is then the opening in the wall, `pass` half the clear way
+   *  between the columns. */
+  order?: "arch" | "beam";
+  pass?: number;
+  /** Letters on the frieze over the columns. */
+  text?: string;
 }
+
+/** Half the clear way through a door. */
+export const passOf = (d: PlanDoor) => d.pass ?? d.half;
 
 /** A free-standing wall inside a room (the Mona Lisa's, the wall the Wedding at Cana hangs on). */
 export interface PlanPartition extends Box {
@@ -93,6 +105,9 @@ export interface PlanArch {
   depth: number;
   /** Its columns' marble (default: the room's). */
   marble?: string;
+  /** No arch on columns: only the vault left closed across the room, a sunk panel in it, over a bay of marble on
+   *  either wall. */
+  plain?: boolean;
 }
 
 /** A bay of marble on a long wall beside an arch's columns: two pilasters and a niche. `at`: its middle along
@@ -111,6 +126,8 @@ export interface PlanShell extends Box {
   name: string;
   /** Wall height, to the cornice. */
   height: number;
+  /** Its corners cut off, this far along each wall (an octagon; 0: a rectangle). */
+  corner: number;
   zones: number[];
   /** The room's long axis: along z (false) or along x (true). Its ceiling, floor boards and benches follow it. */
   alongX: boolean;
@@ -134,7 +151,10 @@ export interface PlanEntry {
  *  whole flat top of a vault that has no glass (`side`: any). */
 export interface PhotoPatch {
   side: Side;
-  part: "cove" | "attic" | "frame" | "top";
+  /** (dome: all that is above the cornice of a room under a dome, its arches, their spandrels, the ring and the
+   *  glass; `side`: any) */
+  /** (end: the round-headed end wall of a barrel vault on this side, out to `t`[1] of its half width) */
+  part: "cove" | "attic" | "frame" | "top" | "dome" | "end";
   /** An attic that stands upright to the cove's foot, without a cornice standing out under it. */
   plain?: boolean;
   /** Raised where the photograph is light (white stucco, gilt frames), up to this many metres from the surface
@@ -149,10 +169,15 @@ export interface PhotoPatch {
   t?: [number, number];
   /** The photograph is of the other end of the room: laid here as there, turned about the room's middle. */
   turned?: boolean;
+  /** Laid this far along the wall from its place (metres; east or south is more), under the patches that are in
+   *  theirs: a row of like panels carried on past the picture's edge. */
+  shift?: number;
 }
 
 /** A photograph of the real room laid on its ceiling from where it was taken (src/lib/spaces.ts SpacePhoto). */
 export interface PlanPhoto {
+  /** A stretch of the photograph repeated along the coves instead (SpacePhoto.tile). */
+  tile?: PhotoTile;
   shell: number;
   src: string;
   size: [number, number];
@@ -165,6 +190,34 @@ export interface PlanPhoto {
   black: [number, number, number];
   gain: [number, number, number];
   on: PhotoPatch[];
+}
+
+/** A stretch of a painted cove cut out of its photograph and repeated along the coves: its four corners in pixels of
+ *  the photograph (`size`; from the top left: x right, y down), at the cove's foot left and right and at its top
+ *  right and left, and how long it is on the wall (m; as many as come nearest to that are fitted to each side). */
+export interface PhotoTile {
+  corners: [[number, number], [number, number], [number, number], [number, number]];
+  every: number;
+}
+
+/** Where a point of a tile (s, t: 0..1 along it and up it) falls on its photograph: as seen square on through the
+ *  four corners. */
+export function tileUV(tile: PhotoTile, size: [number, number]): (s: number, t: number) => [number, number] {
+  const [a, b, c, d] = tile.corners.map(([x, y]) => [x / size[0], 1 - y / size[1]]);
+  // (the projective map of the unit square onto the four corners)
+  const dx1 = b[0] - c[0];
+  const dx2 = d[0] - c[0];
+  const dx3 = a[0] - b[0] + c[0] - d[0];
+  const dy1 = b[1] - c[1];
+  const dy2 = d[1] - c[1];
+  const dy3 = a[1] - b[1] + c[1] - d[1];
+  const det = dx1 * dy2 - dx2 * dy1;
+  const g = (dx3 * dy2 - dx2 * dy3) / det;
+  const h = (dx1 * dy3 - dx3 * dy1) / det;
+  return (s, t) => {
+    const w = g * s + h * t + 1;
+    return [((b[0] - a[0] + g * b[0]) * s + (d[0] - a[0] + h * d[0]) * t + a[0]) / w, ((b[1] - a[1] + g * b[1]) * s + (d[1] - a[1] + h * d[1]) * t + a[1]) / w];
+  };
 }
 
 /** Where a point of the room falls on a photograph: (u, v) from its left and its foot, 0..1 inside the picture;
@@ -203,6 +256,10 @@ export interface PlanLayout {
   arches: PlanArch[];
   niches: PlanNiche[];
   shrines: PlanShrine[];
+  /** Iron gratings in the floor (SpaceRoom.gratings). */
+  gratings: { shell: number; out: number; w: number; l: number; every?: number }[];
+  /** A screen of marble round the doors of a wall (SpaceRoom.screen). */
+  screens: { shell: number; side: Side; at: number[]; marble: string; pale: string; text?: string }[];
   photos: PlanPhoto[];
   entry: PlanEntry;
   /** Where one may stand: every zone less the wall margin (none on an open side), every open door's passage. */
@@ -215,7 +272,15 @@ export interface PlanLayout {
   via: number[][];
 }
 
-const inBox = (b: Box, x: number, z: number, pad = 0) => x >= b.x0 - pad && x <= b.x1 + pad && z >= b.z0 - pad && z <= b.z1 + pad;
+/** How far a point is beyond a cut corner's line (negative: inside), and the way from the box's middle to it. */
+function beyondCut(b: Box, x: number, z: number): { over: number; sx: 1 | -1; sz: 1 | -1 } {
+  const dx = x - (b.x0 + b.x1) / 2;
+  const dz = z - (b.z0 + b.z1) / 2;
+  const reach = (b.x1 - b.x0 + b.z1 - b.z0) / 2 - (b.cut ?? 0);
+  return { over: (Math.abs(dx) + Math.abs(dz) - reach) / Math.SQRT2, sx: dx < 0 ? -1 : 1, sz: dz < 0 ? -1 : 1 };
+}
+const inBox = (b: Box, x: number, z: number, pad = 0) =>
+  x >= b.x0 - pad && x <= b.x1 + pad && z >= b.z0 - pad && z <= b.z1 + pad && (!b.cut || beyondCut(b, x, z).over <= pad);
 
 /** The zone a floor point is in (the nearest, for a point in a doorway or a wall). */
 export function planZoneAt(plan: PlanLayout, x: number, z: number): number {
@@ -247,8 +312,21 @@ export function planConfine(plan: PlanLayout, p: { x: number; z: number }): void
   let bz = p.z;
   let bd = Infinity;
   for (const b of plan.allowed) {
-    const qx = Math.min(b.x1, Math.max(b.x0, p.x));
-    const qz = Math.min(b.z1, Math.max(b.z0, p.z));
+    let qx = Math.min(b.x1, Math.max(b.x0, p.x));
+    let qz = Math.min(b.z1, Math.max(b.z0, p.z));
+    if (b.cut) {
+      // in a cut corner: the nearest point of the slanting wall's line, between its two ends
+      const c = beyondCut(b, qx, qz);
+      if (c.over > 0) {
+        const o = beyondCut(b, p.x, p.z).over / Math.SQRT2;
+        const cornerX = c.sx > 0 ? b.x1 : b.x0;
+        const cornerZ = c.sz > 0 ? b.z1 : b.z0;
+        // (how far from the corner along x: 0 at one end of the slant, its whole cut at the other)
+        const s = Math.min(b.cut, Math.max(0, c.sx * (cornerX - (p.x - c.sx * o))));
+        qx = cornerX - c.sx * s;
+        qz = cornerZ - c.sz * (b.cut - s);
+      }
+    }
     const d = (qx - p.x) ** 2 + (qz - p.z) ** 2;
     if (d < bd) {
       bd = d;
@@ -348,8 +426,14 @@ function clipToBox(ax: number, az: number, bx: number, bz: number, box: Box): [n
     }
     return true;
   };
-  if (clip(-dx, ax - box.x0) && clip(dx, box.x1 - ax) && clip(-dz, az - box.z0) && clip(dz, box.z1 - az) && t1 >= t0) return [t0, t1];
-  return null;
+  if (!(clip(-dx, ax - box.x0) && clip(dx, box.x1 - ax) && clip(-dz, az - box.z0) && clip(dz, box.z1 - az))) return null;
+  if (box.cut) {
+    const cx = (box.x0 + box.x1) / 2;
+    const cz = (box.z0 + box.z1) / 2;
+    const reach = (box.x1 - box.x0 + box.z1 - box.z0) / 2 - box.cut;
+    for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) if (!clip(sx * dx + sz * dz, reach - sx * (ax - cx) - sz * (az - cz))) return null;
+  }
+  return t1 >= t0 ? [t0, t1] : null;
 }
 
 /** How far along a→b (0..1) the segment stays inside the union of the boxes (each up to its top, at heights
@@ -416,6 +500,10 @@ export function planFirstHit(
         [Math.abs(pz - box.z0), 0, 1],
         [Math.abs(pz - box.z1), 0, -1],
       ];
+      if (box.cut) {
+        const c = beyondCut(box, px, pz);
+        cands.push([Math.abs(c.over), -c.sx / Math.SQRT2, -c.sz / Math.SQRT2]);
+      }
       for (const [d, cx, cz] of cands) {
         // leaving through this side: moving against its inward normal
         if (d < best && cx * dx + cz * dz < 0) {
@@ -446,6 +534,94 @@ export function planFirstHit(
   }
   if (t === Infinity || t >= 1 - 1e-6) return null;
   return { t, x: a.x + dx * t, y: a.y + (b.y - a.y) * t, z: a.z + dz * t, nx, nz };
+}
+
+/** What of a room can be seen from a point, in plan: all of it (the visitor's own room), or the wedges that the
+ *  doors between leave open (each: its middle direction and half its width, radians about the point). */
+export type Sight = "all" | { mid: number; half: number }[];
+
+const wrap = (a: number) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+/** Slack on a sight line's edge (radians): a wedge never cuts what is just in sight. */
+const SIGHT_SLACK = 0.01;
+
+/** The rooms in sight from a floor point, by their place in the plan (null: hidden behind walls). A line of sight
+ *  leaves a room by its open doors, both faces of the wall narrowing it. In plan only (a door's head is not tested),
+ *  so it holds for the floor's reflection too. */
+export function planSight(plan: PlanLayout, x: number, z: number): (Sight | null)[] {
+  const out: (Sight | null)[] = plan.shells.map(() => null);
+  const doorsOf: { door: PlanDoor; to: number; side: Side }[][] = plan.shells.map(() => []);
+  for (const d of plan.doors) {
+    if (d.bay || d.b < 0) continue;
+    const a = plan.zones[d.a].shell;
+    const b = plan.zones[d.b].shell;
+    doorsOf[a].push({ door: d, to: b, side: d.side });
+    doorsOf[b].push({ door: d, to: a, side: d.side === "n" ? "s" : d.side === "s" ? "n" : d.side === "w" ? "e" : "w" });
+  }
+  /** The directions a face of an opening spans, about `ref`. */
+  const span = (d: PlanDoor, side: Side, face: number, ref: number): [number, number] => {
+    const across = side === "n" || side === "s";
+    const p = across ? Math.atan2(face - z, d.at - d.half - x) : Math.atan2(d.at - d.half - z, face - x);
+    const q = across ? Math.atan2(face - z, d.at + d.half - x) : Math.atan2(d.at + d.half - z, face - x);
+    const a = wrap(p - ref);
+    const b = wrap(q - ref);
+    return a < b ? [a, b] : [b, a];
+  };
+  const walk = (shell: number, wedge: { mid: number; half: number } | null, path: number[]) => {
+    for (const { door: d, to, side } of doorsOf[shell]) {
+      if (path.includes(to)) continue;
+      // the wall's face on this room's side, and the far one; how far the point is before each
+      const low = side === "n" || side === "w";
+      const across = side === "n" || side === "s";
+      const lo = across ? d.box.z0 : d.box.x0;
+      const hi = across ? d.box.z1 : d.box.x1;
+      const near = low ? hi : lo;
+      const far = low ? lo : hi;
+      const at = across ? z : x;
+      const before = low ? at - far : far - at;
+      if (before <= 0.02) continue; // the point is beyond this wall: no line leaves the room this way
+      const ref = across ? Math.atan2(far - z, d.at - x) : Math.atan2(d.at - z, far - x);
+      let [a, b] = span(d, side, far, ref);
+      if ((low ? at - near : near - at) > 0.02) {
+        const [c, e] = span(d, side, near, ref);
+        a = Math.max(a, c);
+        b = Math.min(b, e);
+      }
+      a -= SIGHT_SLACK;
+      b += SIGHT_SLACK;
+      if (wedge) {
+        const mid = wrap(wedge.mid - ref);
+        a = Math.max(a, mid - wedge.half);
+        b = Math.min(b, mid + wedge.half);
+      }
+      if (a >= b) continue;
+      const w = { mid: wrap(ref + (a + b) / 2), half: (b - a) / 2 };
+      if (out[to] !== "all") (out[to] = (out[to] as { mid: number; half: number }[] | null) ?? []).push(w);
+      if (path.length < 7) walk(to, w, [...path, to]);
+    }
+  };
+  const inside = plan.shells.filter((s) => inBox(s, x, z)).map((s) => s.index);
+  // in a doorway: both its rooms
+  const start = inside.length
+    ? inside
+    : plan.doors.filter((d) => !d.bay && inBox(d.box, x, z, 0.3)).flatMap((d) => [d.a, d.b]).filter((zi) => zi >= 0).map((zi) => plan.zones[zi].shell);
+  if (!start.length) start.push(plan.zones[planZoneAt(plan, x, z)].shell);
+  for (const s of start) out[s] = "all";
+  for (const s of start) walk(s, null, [s]);
+  return out;
+}
+
+/** Is any of the wall stretch a–b in one of a room's wedges, seen from (x, z)? `margin`: metres either side. */
+export function inSight(sight: Sight | null, x: number, z: number, a: P2, b: P2, margin: number): boolean {
+  if (!sight) return false;
+  if (sight === "all") return true;
+  const pad = margin / Math.max(0.5, Math.min(Math.hypot(a.x - x, a.z - z), Math.hypot(b.x - x, b.z - z)));
+  return sight.some((w) => {
+    const p = wrap(Math.atan2(a.z - z, a.x - x) - w.mid);
+    const q = wrap(Math.atan2(b.z - z, b.x - x) - w.mid);
+    // (a stretch that passes behind the point spans more than half a turn: shown)
+    if (Math.abs(p - q) > Math.PI) return true;
+    return Math.min(p, q) <= w.half + pad && Math.max(p, q) >= -w.half - pad;
+  });
 }
 
 /** Hop counts and first doors between every two zones (breadth first; a shut door joins nothing). */

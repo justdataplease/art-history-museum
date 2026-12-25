@@ -59,18 +59,20 @@ export class Kit {
   constructor(
     private out: Batches,
     private base: THREE.Matrix4,
-    private tints: Tints
+    private tints: Tints,
+    /** Cushions with one step to a rounded edge instead of two (the fast tier: a third of the triangles). */
+    private coarse = false
   ) {}
 
   /** A kit for a part of the piece moved (and turned about y) in its frame: one chair of a pair. */
   at(dx: number, dz: number, ry = 0): Kit {
     const m = new THREE.Matrix4().makeRotationY(ry).setPosition(dx, 0, dz);
-    return new Kit(this.out, this.base.clone().multiply(m), this.tints);
+    return new Kit(this.out, this.base.clone().multiply(m), this.tints, this.coarse);
   }
 
   /** The same kit with another colour for one part (a second chair's fabric, a marble table top). */
   tinted(part: Part, color: string | THREE.Color): Kit {
-    return new Kit(this.out, this.base, { ...this.tints, [part]: new THREE.Color(color) });
+    return new Kit(this.out, this.base, { ...this.tints, [part]: new THREE.Color(color) }, this.coarse);
   }
 
   private place(x: number, y: number, z: number, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1): THREE.Matrix4 {
@@ -91,7 +93,7 @@ export class Kit {
   /** A box centred at (x, y, z), rounded when r > 0, leaning about x by rx, then turned about y by ry. */
   box(part: Part, w: number, h: number, d: number, x: number, y: number, z: number, r = 0, rx = 0, ry = 0, rz = 0): void {
     const m = this.place(x, y, z, rx, ry, rz);
-    if (r > 0) this.out[part].roundedBoxAt(w, h, d, r, r >= 0.03 ? 2 : 1, m, this.tints[part]);
+    if (r > 0) this.out[part].roundedBoxAt(w, h, d, r, r >= 0.03 && !this.coarse ? 2 : 1, m, this.tints[part]);
     else this.add(part, new THREE.BoxGeometry(w, h, d), m);
   }
 
@@ -1132,9 +1134,27 @@ export const SEATS: Record<SeatKey, FurnitureSet> = {
     wall: noWall,
     chairs: [],
   },
+  "gallery-bench": {
+    name: "Solid benches of dark wood on two curved ends",
+    up: { colors: ["#4a2420"], roughness: 0.6, sheen: 0.1, weave: "plain" },
+    wood: { colors: ["#5a2f22", "#64382a"], finish: "grain" },
+    metal: { color: "#b58f4c", metalness: 1, roughness: 0.4 },
+    centre: [
+      piece("oak bench", [0.62, 1.9], (k, w, d) => {
+        k.box("wood", w, 0.06, d, 0, 0.44, 0, 0.014);
+        for (const s of [-1, 1]) k.box("wood", 0.035, 0.1, d - 0.2, s * (w / 2 - 0.07), 0.36, 0, 0.005);
+        for (const sz of [-1, 1]) {
+          k.box("wood", w - 0.08, 0.3, 0.09, 0, 0.26, sz * (d / 2 - 0.3), 0.02);
+          k.box("wood", w + 0.02, 0.11, 0.13, 0, 0.055, sz * (d / 2 - 0.3), 0.02);
+        }
+      }),
+    ],
+    wall: noWall,
+    chairs: [],
+  },
   "lobed-borne": {
-    name: "Great round sofas of padded lobes, aubergine",
-    up: { colors: ["#7a2148"], roughness: 0.9, sheen: 0.4, weave: "plain" },
+    name: "Great round sofas of padded lobes, grey",
+    up: { colors: ["#383635"], roughness: 0.9, sheen: 0.4, weave: "plain" },
     wood: { colors: ["#55585c"], finish: "paint" },
     metal: { color: "#aab4b8", metalness: 0.6, roughness: 0.15 },
     centre: [
@@ -1270,7 +1290,7 @@ function pick(colors: string[], tint: number, salt: number): THREE.Color {
 }
 
 /** A piece of the layout's furnishing into the batches, in its colours. */
-export function buildFurnishing(set: FurnitureSet, out: Batches, f: Furnishing): void {
+export function buildFurnishing(set: FurnitureSet, out: Batches, f: Furnishing, coarse = false): void {
   const list = f.kind === "centre" ? set.centre : f.kind === "wall" ? set.wall : set.chairs;
   const p = list[f.index];
   if (!p) return;
@@ -1280,5 +1300,5 @@ export function buildFurnishing(set: FurnitureSet, out: Batches, f: Furnishing):
     metal: new THREE.Color(set.metal.color),
   };
   const m = new THREE.Matrix4().makeRotationY(f.rotation).setPosition(f.position[0], 0, f.position[1]);
-  p.build(new Kit(out, m, tints), f.size[0], f.size[1]);
+  p.build(new Kit(out, m, tints, coarse), f.size[0], f.size[1]);
 }

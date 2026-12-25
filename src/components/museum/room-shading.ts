@@ -54,6 +54,11 @@ varying vec3 vRoomNrm;
 float roomEdge(float d) {
   return 1.0 - uRoomAO.x * exp(-max(d, 0.0) / uRoomAO.y);
 }
+#ifdef ROOM_FRAMED
+// one room of a real building: no cross walls, one width, no films' corner
+float roomHalfX(float z) { return uRoomHalf.x; }
+float roomCrossFace(vec3 p) { return 1e4; }
+#else
 // half the width of the room at depth z (rooms differ)
 float roomHalfX(float z) {
   return z > uCross.x ? uHalfA.x : z > uCross.y ? uHalfA.y : z > uCross.z ? uHalfA.z : z > uCross.w ? uHalfA.w : uHalfB.x;
@@ -77,15 +82,18 @@ float roomNook(vec3 p) {
 float roomCrossFace(vec3 p) {
   return min(min(abs(p.z - uCross.x), abs(p.z - uCross.y)), min(abs(p.z - uCross.z), abs(p.z - uCross.w))) - uDoor.z;
 }
+#endif
 float roomAO(vec3 p, vec3 n) {
   vec3 an = abs(n);
   float ax = roomEdge(roomHalfX(p.z) - abs(p.x));
   float ay = roomEdge(p.y) * roomEdge(uRoomHalf.y - p.y);
-  float az = roomEdge(uRoomHalf.z - abs(p.z))
-    * roomEdge(roomCrossDist(uCross.x, uDoorX.x, p))
+  float az = roomEdge(uRoomHalf.z - abs(p.z));
+#ifndef ROOM_FRAMED
+  az *= roomEdge(roomCrossDist(uCross.x, uDoorX.x, p))
     * roomEdge(roomCrossDist(uCross.y, uDoorX.y, p))
     * roomEdge(roomCrossDist(uCross.z, uDoorX.z, p))
     * roomEdge(roomCrossDist(uCross.w, uDoorX.w, p));
+#endif
   return mix(ax, 1.0, an.x) * mix(ay, 1.0, an.y) * mix(az, 1.0, an.z);
 }
 `;
@@ -196,6 +204,7 @@ export const ROOM_AO_APPLY = /* glsl */ `
   reflectedLight.indirectSpecular *= mix(1.0, rAO, 0.6);
   reflectedLight.directDiffuse *= mix(1.0, rAO, uRoomAO.z);
   reflectedLight.directSpecular *= mix(1.0, rAO, uRoomAO.z);
+#ifndef ROOM_FRAMED
   // behind the films' wall: the room's light reaches in dimly, and the picture lights what faces it
   float nk = roomNook(vRoomPos);
   if (nk > 0.0) {
@@ -211,6 +220,7 @@ export const ROOM_AO_APPLY = /* glsl */ `
     float front = smoothstep(0.0, 0.25, toS.z);
     reflectedLight.directDiffuse += diffuseColor.rgb * uNookGlow * (nk * lam * front / (1.0 + d2 * 0.3));
   }
+#endif
 }
 `;
 
@@ -225,7 +235,10 @@ vRoomNrm = normalize(mat3(modelMatrix) * objectNormal);
 // One room of a real building's plan (plan-geometry.ts): the room's own frame, x across and z along it about its
 // centre (uRoomFrame: the centre's x and z, the cosine and sine of its turn), so the box AO, the wash and the
 // floor's boards all follow the room wherever it stands.
+// ROOM_FRAMED leaves out of the shader what only a suite has (its cross walls, the films' corner): nothing on
+// screen changes, and a wall's pixel costs that much less.
 export const ROOM_FRAME_PARS = /* glsl */ `
+#define ROOM_FRAMED
 uniform vec4 uRoomFrame;
 `;
 export const ROOM_FRAME_APPLY = /* glsl */ `
@@ -261,6 +274,12 @@ export interface RoomPatchOptions {
   extraDirect?: string;
   extraUniforms?: Record<string, THREE.IUniform>;
   extraPars?: string;
+  /** A surface too rough to mirror the ceiling's glass (paint, fabric, plaster): the area lights' highlight, half
+   *  of what they cost, is left out of its program (renderer-shader-patches.ts). */
+  matte?: boolean;
+  /** Not lit by the pictures' spots (a daylit room's vault: a lamp hung close under it would draw a bright patch on
+   *  it that the real ones do not have). */
+  noSpots?: boolean;
 }
 
 /**
@@ -288,6 +307,8 @@ export function patchRoomMaterial<T extends THREE.MeshStandardMaterial>(
   const useMottle = (opts.mottle ?? 0) > 0;
   const useGap = !!opts.shadowGap;
   mat.userData.roomUniforms = uniforms;
+  if (opts.matte) mat.defines = { ...mat.defines, MUSEUM_MATTE: "" };
+  if (opts.noSpots) mat.defines = { ...mat.defines, MUSEUM_NO_SPOTS: "" };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -297,6 +318,7 @@ export function patchRoomMaterial<T extends THREE.MeshStandardMaterial>(
       .replace(
         "#include <common>",
         `#include <common>
+${framed ? "#define ROOM_FRAMED" : ""}
 ${ROOM_NOISE_GLSL}
 ${ROOM_AO_PARS}
 uniform vec2 uMottle;
@@ -336,7 +358,9 @@ ${opts.extraDirect ?? ""}
 ${ROOM_AO_APPLY}`
       );
   };
-  mat.customProgramCacheKey = () => `room:${opts.key}:${useMottle ? 1 : 0}${useGap ? 1 : 0}${framed ? "f" : ""}`;
+  // (surfaces with nothing of their own in the shader, trim or gilt or a bench's fabric, share one program)
+  const kind = opts.extraColor || opts.replaceMap || opts.extraDirect || opts.extraPars ? opts.key : "plain";
+  mat.customProgramCacheKey = () => `room:${kind}:${useMottle ? 1 : 0}${useGap ? 1 : 0}${framed ? "f" : ""}`;
   mat.needsUpdate = true;
   return mat;
 }

@@ -571,6 +571,10 @@
   line-height: 1.45;
   color: rgba(233, 229, 226, 0.62);
 }
+.settings p a {
+  color: rgba(233, 229, 226, 0.88);
+  text-underline-offset: 2px;
+}
 .voiceSelect {
   width: 100%;
   margin-top: 10px;

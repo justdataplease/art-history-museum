@@ -11,6 +11,7 @@
 // the painting fetches its effects start.
 
 import * as THREE from "three";
+import { coveShare, groin, type LunetteShape } from "./plan-ornament";
 
 function makeCanvas(w: number, h: number) {
   const c = document.createElement("canvas");
@@ -563,6 +564,234 @@ export function laylightTexture(
     ctx.putImageData(img, 0, 0);
   });
   const t = finishTexture(glass, { srgb: true, anisotropy: 8 });
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
+}
+
+// ------------------------------------------------------------ painted lunettes
+
+/** The colours of a cove cut by lunettes: gilding, the painted fields, their borders, the lunettes' own walls. */
+export interface LunettePaint {
+  gilt: string;
+  field: string;
+  dark: string;
+  inner: string;
+}
+
+/**
+ * The painting of a cove cut by lunettes (plan-ornament.ts lunetteBay), in three parts of one canvas (LUNETTE_ATLAS):
+ * one bay of the cove from the cornice up, the lunette's own wall, the triangle of cove by a corner. The gilt bands
+ * follow the groins where the geometry has them.
+ */
+export function lunetteTexture(shape: LunetteShape, paint: LunettePaint): THREE.CanvasTexture {
+  const S = 1024;
+  const key = `lunettes-${[shape.r / shape.rise, shape.w / shape.r, paint.gilt, paint.field, paint.dark, paint.inner].join("-")}`;
+  const made = cachedCanvas(key, S, S, paint.field, function* (ctx) {
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    const bay = { x: 0, y: 0, w: S * 0.5, h: S };
+    const px = (s: number) => bay.x + (s / shape.w + 0.5) * bay.w;
+    const py = (d: number) => bay.y + (1 - coveShare(shape.r, d)) * bay.h;
+    /** A gilt band: its edges a shade darker, a row of beads down it. */
+    const band = (path: () => void, wide: number) => {
+      ctx.strokeStyle = "rgba(40,22,10,0.55)";
+      ctx.lineWidth = wide + 5;
+      path();
+      ctx.stroke();
+      ctx.strokeStyle = paint.gilt;
+      ctx.lineWidth = wide;
+      path();
+      ctx.stroke();
+      if (wide < 9) return;
+      ctx.strokeStyle = "rgba(255,240,200,0.55)";
+      ctx.lineWidth = wide * 0.32;
+      ctx.setLineDash([wide * 0.18, wide * 0.62]);
+      path();
+      ctx.stroke();
+      ctx.setLineDash([]);
+    };
+    const N = 48;
+    const edge = Array.from({ length: N + 1 }, (_, i) => -shape.rho + (2 * shape.rho * i) / N);
+    /** The groin, moved `up` it (px) and drawn in by `k`. */
+    const groinPath = (k: number, up: number, close: boolean) => () => {
+      ctx.beginPath();
+      edge.forEach((s, i) => {
+        const x = px(s * k);
+        const y = Math.min(bay.h, py(groin(shape, s)) - up);
+        if (i) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+      });
+      if (close) {
+        ctx.lineTo(px(shape.rho * k), bay.h + 4);
+        ctx.lineTo(px(-shape.rho * k), bay.h + 4);
+        ctx.closePath();
+      }
+    };
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bay.x, bay.y, bay.w, bay.h);
+    ctx.clip();
+    ctx.fillStyle = paint.dark;
+    ctx.fillRect(bay.x, bay.y, bay.w, bay.h);
+    // above the groins: a field that runs down to a point over each pier, in a gilt line, with a small panel of the
+    // border's colour in its middle
+    const half = shape.w / 2;
+    const field = (inset: number) => () => {
+      const x0 = px(-half) + 62 + inset;
+      const x1 = px(half) - 62 - inset;
+      const top = 116 + inset;
+      ctx.beginPath();
+      ctx.moveTo(x0, top);
+      ctx.lineTo(x1, top);
+      ctx.lineTo(x1, py(0.12 * shape.r) - inset);
+      for (let i = N; i >= 0; i--) {
+        const x = px(edge[i] * 1.06);
+        if (x < x0 || x > x1) continue;
+        ctx.lineTo(x, Math.min(py(0.12 * shape.r), py(groin(shape, edge[i])) - 78) - inset * 0.8);
+      }
+      ctx.lineTo(x0, py(0.12 * shape.r) - inset);
+      ctx.closePath();
+    };
+    ctx.fillStyle = paint.field;
+    field(0)();
+    ctx.fill();
+    band(field(0), 7);
+    ctx.strokeStyle = paint.dark;
+    ctx.lineWidth = 9;
+    field(24)();
+    ctx.stroke();
+    yield;
+    // the lunette's own small vault
+    ctx.fillStyle = paint.field;
+    groinPath(1, 0, true)();
+    ctx.fill();
+    ctx.save();
+    groinPath(1, 0, true)();
+    ctx.clip();
+    ctx.strokeStyle = paint.dark;
+    ctx.lineWidth = 120;
+    groinPath(1, 0, false)();
+    ctx.stroke();
+    ctx.restore();
+    band(groinPath(1, 0, false), 20);
+    band(groinPath(0.86, -44, false), 6);
+    // the ribs between the bays, and the moulding the coves end on
+    for (const x of [px(-half), px(half)]) {
+      band(() => {
+        ctx.beginPath();
+        ctx.moveTo(x, bay.h + 8);
+        ctx.lineTo(x, 40);
+      }, 52);
+    }
+    ctx.fillStyle = paint.gilt;
+    ctx.fillRect(bay.x, 0, bay.w, 56);
+    ctx.fillStyle = "rgba(40,22,10,0.5)";
+    ctx.fillRect(bay.x, 56, bay.w, 6);
+    ctx.fillRect(bay.x, 24, bay.w, 4);
+    ctx.fillStyle = "rgba(255,240,200,0.6)";
+    for (let i = 0; i < 24; i++) ctx.fillRect(bay.x + (i + 0.25) * (bay.w / 24), 32, bay.w / 48, 18);
+    ctx.restore();
+    yield;
+
+    // the lunette's wall: a pale moulding, a gilt line, the ground with scrolls round a tablet
+    const wx = S * 0.502;
+    const ww = S * 0.498;
+    const wh = S * 0.498;
+    const cx = wx + ww / 2;
+    const dome = (k: number) => {
+      ctx.beginPath();
+      ctx.ellipse(cx, wh, (ww / 2) * k, wh * k, 0, Math.PI, Math.PI * 2);
+      ctx.closePath();
+    };
+    ctx.fillStyle = "#e6d9bd";
+    ctx.fillRect(wx - 2, 0, ww + 4, wh);
+    ctx.fillStyle = paint.gilt;
+    dome(0.84);
+    ctx.fill();
+    ctx.fillStyle = paint.inner;
+    dome(0.8);
+    ctx.fill();
+    ctx.save();
+    dome(0.78);
+    ctx.clip();
+    ctx.strokeStyle = paint.gilt;
+    ctx.fillStyle = paint.gilt;
+    for (const side of [-1, 1]) {
+      for (const [x, y, r, turns, dir, start, lw] of [
+        [94, 118, 48, 1.5, 1, Math.PI, 7],
+        [66, 226, 40, 1.4, -1, Math.PI * 0.8, 6],
+        [152, 76, 30, 1.3, -1, Math.PI, 5],
+      ] as const) {
+        ctx.beginPath();
+        for (let i = 0; i <= 60; i++) {
+          const t = i / 60;
+          const a = start + dir * t * turns * Math.PI * 2;
+          const rr = r * (1 - 0.86 * t);
+          const X = cx + side * (x + Math.cos(a) * rr);
+          const Y = wh - y - Math.sin(a) * rr;
+          if (i) ctx.lineTo(X, Y);
+          else ctx.moveTo(X, Y);
+        }
+        ctx.lineWidth = lw;
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(cx + side * 40, wh - 40);
+      ctx.bezierCurveTo(cx + side * 90, wh - 20, cx + side * 150, wh - 40, cx + side * 186, wh - 60);
+      ctx.lineWidth = 6;
+      ctx.stroke();
+    }
+    ctx.fillRect(cx - 78, wh - 176, 156, 66);
+    ctx.fillStyle = paint.dark;
+    ctx.fillRect(cx - 71, wh - 169, 142, 52);
+    ctx.fillStyle = paint.gilt;
+    ctx.beginPath();
+    ctx.ellipse(cx, wh - 226, 26, 38, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(cx - 6, wh - 108, 12, 60);
+    ctx.restore();
+    yield;
+
+    // the triangle by a corner: u along the wall from the corner, the groin where the two coves meet
+    const kx = S * 0.502;
+    const ky = S * 0.502;
+    const k = S * 0.498;
+    const diag = (inset: number) => () => {
+      ctx.beginPath();
+      for (let i = 0; i <= 30; i++) {
+        const u = i / 30;
+        const x = kx + u * k;
+        const y = ky + (1 - coveShare(1, u)) * k;
+        if (i) ctx.lineTo(x + inset, y + inset);
+        else ctx.moveTo(x + inset, y + inset);
+      }
+    };
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(kx, ky, k, k);
+    ctx.clip();
+    ctx.fillStyle = paint.dark;
+    ctx.fillRect(kx, ky, k, k);
+    ctx.beginPath();
+    for (let i = 5; i <= 26; i++) ctx.lineTo(kx + (i / 30) * k + 12, ky + (1 - coveShare(1, i / 30)) * k + 54);
+    ctx.lineTo(kx + 0.87 * k, ky + k - 34);
+    ctx.lineTo(kx + 0.2 * k, ky + k - 34);
+    ctx.closePath();
+    ctx.fillStyle = paint.field;
+    ctx.fill();
+    ctx.strokeStyle = paint.gilt;
+    ctx.lineWidth = 7;
+    ctx.stroke();
+    band(diag(0), 40);
+    band(() => {
+      ctx.beginPath();
+      ctx.moveTo(kx + k, ky + k);
+      ctx.lineTo(kx + k, ky);
+    }, 52);
+    ctx.restore();
+  });
+  const t = finishTexture(made, { srgb: true, anisotropy: 8 });
   t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
   return t;
 }

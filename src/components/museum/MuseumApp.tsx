@@ -20,7 +20,7 @@ import type { ArtistWithPaintings, GalleryLink, GuideArtist } from "@/lib/types"
 import { buildLayout, entryGate, entryPose, EYE_HEIGHT, type Placement } from "./layout";
 import { buildPlanLayout } from "./plan-layout";
 import { shellRail } from "./plan-geometry";
-import { spaceById } from "@/lib/spaces";
+import { runsAlongX, spaceById } from "@/lib/spaces";
 import { furnishSizes, furnitureOf } from "./furniture";
 import type { ElevatorApi, LiftDirection } from "./Elevator";
 import { doorLabel, type ExitSide } from "./ExitDoors";
@@ -109,7 +109,7 @@ export function MuseumApp({
       return buildPlanLayout(space, artist.paintings, {
         furnish: themes.map((t) => furnishSizes(furnitureOf(t.room.furniture ? { era: t.room.furniture } : t))),
         rails: space.rooms.map((r, i) =>
-          shellRail({ x0: r.x0, x1: r.x1, z0: r.z0, z1: r.z1, height: r.h, alongX: r.x1 - r.x0 > r.z1 - r.z0 }, themes[i])
+          shellRail({ x0: r.x0, x1: r.x1, z0: r.z0, z1: r.z1, height: r.h, alongX: runsAlongX(r) }, themes[i])
         ),
       });
     }
@@ -137,6 +137,8 @@ export function MuseumApp({
   const rooms = layout.rooms.length;
   const tracker = useMemo(() => createSettleTracker(), [layout]);
   const total = layout.placements.length;
+  // (a real building hangs what its walls hold of the works chosen for it)
+  const hung = layout.plan ? total : artist.paintings.length;
   const touch = useSyncExternalStore(subscribeInputMode, walksByTouch, getTouchServer);
 
   const [live, setLive] = useState(false); // frameloop: never -> demand
@@ -786,7 +788,7 @@ export function MuseumApp({
             <p>
               {roomInfo.floors.length > 1 ? `${roomInfo.floors[floorNo - 1].label} · ` : ""}
               {roomInfo.subtitle !== artist.name ? `${roomInfo.subtitle} · ` : ""}
-              {artist.paintings.length} works
+              {hung} works
             </p>
           ) : (
             <p>
@@ -979,14 +981,14 @@ export function MuseumApp({
           {artist.gallery && <p>{floors[floorNo - 1].label} · {floors.length} floors</p>}
           {roomInfo?.intro && <p className={styles.intro}>{roomInfo.intro}</p>}
           <p>
-            {touch ? "Tap" : "Click"} to step inside · {artist.paintings.length} works
-            {roomInfo ? ` by ${roomInfo.artists.length} artists` : ""}
+            {touch ? "Tap" : "Click"} to step inside · {hung} works
+            {roomInfo ? ` by ${layout.plan ? new Set(layout.placements.map((p) => p.painting.artistSlug)).size : roomInfo.artists.length} artists` : ""}
           </p>
           <p className="mus-start-credit">
             {artist.paintings.some((p) => p.imageUrl?.includes(".wikiart.org/"))
               ? "All credit goes to Wikipedia, Wikidata, Wikimedia Commons and WikiArt"
               : "All credit goes to Wikipedia, Wikidata and Wikimedia Commons"}{" "}
-            · for educational purposes only
+            · for educational purposes only{space ? " · the building's plan and photographs are credited in Settings" : ""}
           </p>
         </div>
       )}
@@ -1015,7 +1017,7 @@ export function MuseumApp({
           {touch ? "Show controls" : <>Show controls<kbd>H</kbd></>}
         </button>
       )}
-      {settingsOpen && <SettingsPanel onClose={closeSettings} touch={touch} />}
+      {settingsOpen && <SettingsPanel onClose={closeSettings} touch={touch} space={space} />}
 
       <InspectPanel
         placement={inspect}

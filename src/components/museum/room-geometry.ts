@@ -401,6 +401,28 @@ export function roomCeilingSpec(
       z1,
     };
   }
+  if (theme.room.ceiling === "vault" && theme.room.vault === "dome") {
+    // a glass dome over the middle of the room (plan-ornament.ts builds it); here, where its light comes from
+    const k = W / 12.3;
+    const g = 4.7 * k;
+    const zm = (z0 + z1) / 2;
+    return {
+      kind: "vault",
+      coveR: 0,
+      coveBase: H,
+      wellX: g,
+      wellZ0: zm - g,
+      wellZ1: zm + g,
+      yCeil: H + 10.4 * k,
+      yGlass: H + 6.8 * k,
+      bays: [{ z0: zm - g, z1: zm + g }],
+      beamW: 0,
+      beamDepth: 0,
+      panes: [6, 6],
+      z0,
+      z1,
+    };
+  }
   if (theme.room.ceiling === "vault") {
     // coves as deep as the room allows springing from the top of the walls (or of the attic above them), a
     // skylight between them (a cloister vault: a painted panel, its light from windows in the coves)
@@ -430,7 +452,8 @@ export function roomCeilingSpec(
       wellZ0,
       wellZ1,
       yCeil: base + (theme.room.coveRise ?? r),
-      yGlass: base + (theme.room.coveRise ?? r) + (pane ? 0.3 : 0.55),
+      // (a skylight raised on windows gives its light as from its foot)
+      yGlass: base + (theme.room.coveRise ?? r) + (theme.room.lantern ? 0.35 : pane ? 0.3 : 0.55),
       bays,
       beamW: pane ? 0.07 : 0.2,
       beamDepth: pane ? 0.1 : 0.3,

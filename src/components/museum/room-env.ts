@@ -25,7 +25,7 @@ import * as THREE from "three";
 import type { GalleryLayout } from "./layout";
 import type { GalleryTheme } from "./theme";
 import { setFloorReflectionsEnabled } from "./room-floor";
-import { ceilingSpec } from "./room-geometry";
+import { ceilingSpec, roomCeilingSpec } from "./room-geometry";
 
 export const ENV_SIZE = 256;
 /** scene.environmentIntensity at rest (the probe is one bounce of real light). */
@@ -80,21 +80,27 @@ export function placeholderEnvironment(gl: THREE.WebGLRenderer): THREE.WebGLRend
 /**
  * Proxy-room PMREM. The radiance constants approximate what the probe sees
  * (walls lit by the laylight plus the spot pools, a dark floor, a ceiling lit
- * by bounce), so the swap to the real probe is barely visible.
+ * by bounce), so the swap to the real probe is barely visible. `shell`: that room of a real building (the
+ * fast tier's environment there: quality.ts capturesProbe), else the entrance room.
  */
 export function initialEnvironment(
   pm: THREE.PMREMGenerator,
   layout: GalleryLayout,
-  theme: GalleryTheme
+  theme: GalleryTheme,
+  shell?: number
 ): THREE.WebGLRenderTarget {
   // the entrance room (the probe's), as a closed box
   const room = layout.rooms[0];
-  const H = layout.wallHeight;
-  const W = 2 * (room?.halfWidth ?? layout.hallWidth / 2);
-  const L = room ? room.z1 - room.z0 : layout.hallLength;
-  const zc = probeZ(layout);
-  const xc = probeX(layout);
-  const spec = ceilingSpec(layout, theme);
+  const sh = shell === undefined ? undefined : layout.plan?.shells[shell];
+  const H = sh?.height ?? layout.wallHeight;
+  const W = sh ? sh.x1 - sh.x0 : 2 * (room?.halfWidth ?? layout.hallWidth / 2);
+  const L = sh ? sh.z1 - sh.z0 : room ? room.z1 - room.z0 : layout.hallLength;
+  const zc = sh ? (sh.z0 + sh.z1) / 2 : probeZ(layout);
+  const xc = sh ? (sh.x0 + sh.x1) / 2 : probeX(layout);
+  // (a room of a plan runs along x or z; its glass with it)
+  const long = Math.max(W, L);
+  const spec = sh ? roomCeilingSpec(sh.alongX ? L : W, H, -long / 2, long / 2, theme) : ceilingSpec(layout, theme);
+  const [glassW, glassL] = sh?.alongX ? [spec.wellZ1 - spec.wellZ0, 2 * spec.wellX] : [2 * spec.wellX, spec.wellZ1 - spec.wellZ0];
   const s = new THREE.Scene();
   const disposables: { dispose(): void }[] = [];
   const add = (geo: THREE.BufferGeometry, color: THREE.Color, pos: [number, number, number], rotX = 0, rotY = 0) => {
@@ -107,7 +113,7 @@ export function initialEnvironment(
   };
   const wallK = 0.32;
   const wall = lin(theme.wall.color, wallK);
-  const floor = lin(theme.floor.tint, theme.floor.kind === "concrete" || theme.floor.kind === "marble" ? 0.6 : 0.5);
+  const floor = lin(theme.floor.tint, theme.floor.kind === "concrete" || theme.floor.kind === "marble" || theme.floor.kind === "inlay" ? 0.6 : 0.5);
   const ceil = lin(theme.ceiling, 0.45);
   // walls
   add(new THREE.PlaneGeometry(L, H), wall, [xc - W / 2, H / 2, zc], 0, Math.PI / 2);
@@ -119,15 +125,15 @@ export function initialEnvironment(
   add(new THREE.PlaneGeometry(W, L), ceil, [xc, H, zc], Math.PI / 2);
   // the laylight / lightbox glass (just under the proxy ceiling plane)
   add(
-    new THREE.PlaneGeometry(2 * spec.wellX, spec.wellZ1 - spec.wellZ0),
+    new THREE.PlaneGeometry(glassW, glassL),
     lin(theme.room.daylight, theme.room.daylightLevel * 0.55),
-    [xc, H - 0.02, (spec.wellZ0 + spec.wellZ1) / 2],
+    [xc, H - 0.02, sh ? zc : (spec.wellZ0 + spec.wellZ1) / 2],
     Math.PI / 2
   );
   // warm spot pools on the walls where the paintings hang
   const pool = lin(theme.light.spot, 0.45);
   for (const pl of layout.placements) {
-    if (pl.room !== (layout.plan?.entry.zone ?? 0)) continue;
+    if (sh ? layout.plan!.zones[pl.room]?.shell !== shell : pl.room !== 0) continue;
     const g = new THREE.PlaneGeometry(pl.w + 0.6, pl.h + 0.8);
     const [x, y, z] = pl.position;
     const inset = 0.01;

@@ -19,6 +19,7 @@ import {
   type Speaking,
 } from "./voice";
 import styles from "./museum.module.css";
+import type { Space } from "@/lib/spaces";
 
 const SAMPLE =
   "The audio guide reads to you in front of the works people come to see: what you see in the painting first, then its story.";
@@ -49,7 +50,7 @@ function Choice<T extends string | boolean>({
 }
 
 /** `onClose(relock)`: relock when closed by a click (a gesture that may take the cursor back). */
-export function SettingsPanel({ onClose, touch }: { onClose: (relock: boolean) => void; touch: boolean }) {
+export function SettingsPanel({ onClose, touch, space }: { onClose: (relock: boolean) => void; touch: boolean; space?: Space | null }) {
   const s = useSettings();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -259,6 +260,25 @@ export function SettingsPanel({ onClose, touch }: { onClose: (relock: boolean) =
             {preparing ? `Preparing the voice… ${Math.round(progress * 100)}%` : "▶ Hear it"}
           </button>
         </section>
+        {space && (
+          <section>
+            <h3>The building</h3>
+            <p>
+              Plan ©{" "}
+              <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>, ODbL.
+              {" "}The ceilings are photographs from Wikimedia Commons, cut, toned and raised in relief to fit the rooms, each
+              under its own licence:
+            </p>
+            <p>
+              {[...new Map((space.photos ?? []).map((p) => [p.src, p.by])).entries()].map(([src, by], i) => (
+                <span key={src}>
+                  {i > 0 && " · "}
+                  <a href={`https://commons.wikimedia.org/wiki/File:${src.split("/").pop()}`} target="_blank" rel="noreferrer">{by}</a>
+                </span>
+              ))}
+            </p>
+          </section>
+        )}
         <button type="button" className={styles.settingsDone} onClick={() => onClose(true)}>
           Done
         </button>

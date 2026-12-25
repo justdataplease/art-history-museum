@@ -23,8 +23,10 @@ import {
 import { TRACK_INSET, type GalleryLayout } from "./layout";
 import type { GalleryTheme } from "./theme";
 import { buildFurnishing, furnitureOf } from "./furniture";
-import { COLUMN } from "./plan-layout";
-import { photoUV, type PhotoPatch, type PlanDoor, type PlanPhoto, type PlanShell, type Side } from "./plan-nav";
+import { COLUMN, SCREEN, slants } from "./plan-layout";
+import { cofferedVault, dome, entablature, flankLitVault, grating, hungTrack, lantern, lunetteCoves, marbleScreen, ribbedCoves, screenArch, screenOfColumns, vaultTrack, type RoomKit, type VaultEnd } from "./plan-classical";
+import { columnParts, domeMesh, pilasterCapital, type DomePart } from "./plan-ornament";
+import { photoUV, tileUV, type PhotoPatch, type PhotoTile, type PlanDoor, type PlanPhoto, type PlanShell, type Side } from "./plan-nav";
 
 const UP = new THREE.Vector3(0, 1, 0);
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -88,6 +90,11 @@ function wallFrame(sh: PlanShell, side: Side): WallFrame {
   }
 }
 
+/** The wall across a cut corner, as a wall's frame. */
+const slantFrame = (s: ReturnType<typeof slants>[number]): WallFrame => ({
+  o: V(s.ox, 0, s.oz), t: V(s.tx, 0, s.tz), n: V(Math.sin(s.ry), 0, Math.cos(s.ry)), rotY: s.ry, len: s.len, u: () => -1,
+});
+
 /** A point of a wall: u along it, y up, d out from its face (negative: into the wall). */
 const at = (f: WallFrame, u: number, y: number, d = 0) => f.o.clone().addScaledVector(f.t, u).addScaledVector(UP, y).addScaledVector(f.n, d);
 /** The matrix that sets a part modelled about x = 0 on the plane z = 0 (facing +z) at u along a wall. */
@@ -147,6 +154,7 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
   const spec = roomCeilingSpec(W + 2 * back, H, -L / 2 - back, L / 2 + back, theme, TRACK_INSET);
   const skins = plan.photos.filter((p) => p.shell === index);
   const skinned = (part: PhotoPatch["part"]) => skins.some((p) => p.on.some((o) => o.part === part));
+  const domed = room.ceiling === "vault" && room.vault === "dome";
   const barrel = room.ceiling === "vault" && room.vault === "barrel";
   const cloister = room.ceiling === "vault" && room.vault === "cloister";
   const top = spec.kind === "vault" ? spec.yCeil : H;
@@ -179,15 +187,39 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
     g.setIndex([0, 2, 1, 0, 3, 2]);
     floor.add(g);
   };
-  floorQuad(sh.x0, sh.x1, sh.z0, sh.z1);
+  const cc = sh.corner;
+  if (cc > 0) {
+    // (an octagon: a fan about its middle)
+    const pts: [number, number][] = [
+      [sh.x0 + cc, sh.z0], [sh.x1 - cc, sh.z0], [sh.x1, sh.z0 + cc], [sh.x1, sh.z1 - cc],
+      [sh.x1 - cc, sh.z1], [sh.x0 + cc, sh.z1], [sh.x0, sh.z1 - cc], [sh.x0, sh.z0 + cc],
+    ];
+    const g = new THREE.BufferGeometry();
+    const all: [number, number][] = [[cx, cz], ...pts];
+    g.setAttribute("position", new THREE.Float32BufferAttribute(all.flatMap(([x, z]) => [x, 0, z]), 3));
+    g.setAttribute("normal", new THREE.Float32BufferAttribute(all.flatMap(() => [0, 1, 0]), 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(all.flat(), 2));
+    g.setIndex(pts.flatMap((_, i) => [0, ((i + 1) % 8) + 1, i + 1]));
+    floor.add(g);
+  } else floorQuad(sh.x0, sh.x1, sh.z0, sh.z1);
+
+  /** What the classical parts are built from (plan-classical.ts). */
+  const kit: RoomKit = { H, hw, L, spec, room, fine: opts.relief !== false, batch: { ceiling, trim, gilt, marble, paint, art, glass }, local };
+  /** Columns in an opening of this room, by the wall they are in: its arch or beam, open to this room's ceiling. */
+  const screens: { side: Side; at: number; half: number; order: "arch" | "beam" }[] = [];
 
   // ---- the four walls
   const guard = room.guard;
-  for (const side of ["n", "e", "s", "w"] as Side[]) {
-    const f = wallFrame(sh, side);
+  const faces: { side: Side; f: WallFrame; slant: boolean }[] = [
+    ...(["n", "e", "s", "w"] as Side[]).map((side) => ({ side, f: wallFrame(sh, side), slant: false })),
+    ...slants(sh, cc).map((s) => ({ side: "n" as Side, f: slantFrame(s), slant: true })),
+  ];
+  for (const { side, f, slant } of faces) {
+    const from = slant ? 0 : cc;
+    const until = f.len - from;
     const openings: Opening[] = [];
     for (const d of plan.doors) {
-      if (d.bay) continue;
+      if (d.bay || slant) continue;
       const mine = plan.zones[d.a].shell === index && d.side === side;
       const theirs = d.b >= 0 && plan.zones[d.b].shell === index && OPPOSITE[d.side] === side;
       if (!mine && !theirs) continue;
@@ -197,21 +229,51 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
     openings.sort((p, q) => p.u - q.u);
 
     // the wall between its doors, and above each
-    let cursor = 0;
+    let cursor = from;
     const solid: [number, number][] = [];
     for (const op of openings) {
       const { door: d, u } = op;
       const dw = d.half;
       if (u - dw > cursor) solid.push([cursor, u - dw]);
+      if (d.order) {
+        cursor = u + dw;
+        screens.push({ side, at: d.at, half: dw, order: d.order });
+        if (op.owner) columnedOpening(f, op, d.order);
+        continue;
+      }
       const js = d.height - d.arch;
       if (d.arch > 0) walls.add(archSpandrel(dw, js, d.arch, H), onWall(f, u));
       else walls.quad(at(f, u - dw, d.height), f.t.clone().multiplyScalar(2 * dw), V(0, H - d.height, 0), [u - dw, d.height]);
       cursor = u + dw;
       if (op.owner) doorReveal(f, op, js);
-      doorCase(f, op, js);
+      if (!plan.screens.some((s) => s.shell === index && s.side === side && d.at > Math.min(...s.at) && d.at < Math.max(...s.at))) doorCase(f, op, js);
     }
-    if (cursor < f.len) solid.push([cursor, f.len]);
-    for (const [a, b] of solid) walls.quad(at(f, a, 0), f.t.clone().multiplyScalar(b - a), V(0, H, 0), [a, 0]);
+    if (cursor < until) solid.push([cursor, until]);
+    // (open behind each niche, which goes back into it)
+    const hollows = plan.niches
+      .filter((n) => n.shell === index && n.side === side && !slant)
+      .map((n) => ({ u: f.u(n.at), ...nicheShape(n.half, n.height) }))
+      .sort((p, q) => p.u - q.u);
+    const face = (a: number, b: number, y0: number, y1: number) => walls.quad(at(f, a, y0), f.t.clone().multiplyScalar(b - a), V(0, y1 - y0, 0), [a, y0]);
+    for (const [a, b] of solid) {
+      let from0 = a;
+      for (const n of hollows) {
+        const [l, r0] = [n.u - n.r, n.u + n.r];
+        if (l < a || r0 > b) continue;
+        if (l > from0) face(from0, l, 0, H);
+        face(l, r0, 0, n.y0);
+        face(l, r0, n.y1 + n.r, H);
+        from0 = r0;
+      }
+      if (from0 < b) face(from0, b, 0, H);
+    }
+
+    // a screen of marble round its doors
+    for (const s of plan.screens) {
+      if (slant || s.shell !== index || s.side !== side) continue;
+      const doors = openings.filter((o) => o.u > Math.min(...s.at.map(f.u)) && o.u < Math.max(...s.at.map(f.u)));
+      marbleScreen(kit, f, s.at.map(f.u), doors.map((o): [number, number, number] => [o.u - o.door.half, o.u + o.door.half, o.door.height]), s);
+    }
 
     // what stands against this wall: a bay of marble with its niche, the block an arch's columns stand on, a
     // free-standing wall that meets it (the plinth and the barrier stop at each)
@@ -223,7 +285,7 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
     }
     const blocks: [number, number][] = [];
     for (const p of plan.partitions) {
-      if (p.shell !== index) continue;
+      if (p.shell !== index || slant) continue;
       const gap = side === "n" ? p.z0 - sh.z0 : side === "s" ? sh.z1 - p.z1 : side === "w" ? p.x0 - sh.x0 : sh.x1 - p.x1;
       if (gap > (guard?.out ?? 0) + 0.25) continue;
       const [a, b] = side === "n" || side === "s" ? [f.u(p.x0), f.u(p.x1)] : [f.u(p.z0), f.u(p.z1)];
@@ -233,18 +295,21 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
     // the foot of the wall: a plinth of marble, or a skirting; a frieze under the cornice
     for (const [a, b] of solid) {
       for (const [p, q] of cut(a, b, [...against, ...blocks.filter(([x, y]) => y - x > 1.2)])) {
-        const u0 = p + (p === a && a > 0 ? 0.24 : 0);
-        const u1 = q - (q === b && b < f.len ? 0.24 : 0);
+        const u0 = p + (p === a && a > from ? 0.24 : 0);
+        const u1 = q - (q === b && b < until ? 0.24 : 0);
         if (u1 - u0 < 0.05) continue;
         if (dado && dadoColor) {
-          cbox(marble, u1 - u0, dado.height, 0.035, at(f, (u0 + u1) / 2, dado.height / 2, 0.0175), f.rotY, dadoColor);
-          cbox(marble, u1 - u0, 0.05, 0.055, at(f, (u0 + u1) / 2, dado.height + 0.025, 0.0275), f.rotY, dadoColor);
+          const plinth = dado.plain ? paint : marble;
+          cbox(plinth, u1 - u0, dado.height, 0.035, at(f, (u0 + u1) / 2, dado.height / 2, 0.0175), f.rotY, dadoColor);
+          cbox(plinth, u1 - u0, 0.05, 0.055, at(f, (u0 + u1) / 2, dado.height + 0.025, 0.0275), f.rotY, dadoColor);
         } else if (classical) trim.sweep(SKIRTING, at(f, u0, 0), at(f, u1, 0), f.n);
       }
       // a cord on slim posts, or a steel rail, before the wall
       if (guard) {
-        const lo = a === 0 ? guard.out : a + 0.3;
-        const hi = b === f.len ? f.len - guard.out : b - 0.3;
+        // (a corner: where the next wall's own barrier runs; one of 135 degrees takes less of each)
+        const turnIn = cc > 0 ? guard.out * Math.tan(Math.PI / 8) : guard.out;
+        const lo = a === from ? from + turnIn : a + 0.3;
+        const hi = b === until ? until - turnIn : b - 0.3;
         for (const [p, q] of cut(lo, hi, blocks.map(([x, y]): [number, number] => [x - 0.35, y + 0.35]))) guardRun(f, p, q);
       }
     }
@@ -261,32 +326,68 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
         if (i < n) cbox(paint, 0.3, 0.16, 0.12, at(f, u + (f.len - 2 * lb.out) / n / 2, lb.height - 0.2, lb.out - 0.08), f.rotY, col("#e9e9e6"));
       }
     }
-    if (frieze && friezeColor) {
+    if (room.entablature) {
+      // the entablature runs round the room, over its doors; where columns stand in one, theirs takes it up
+      const holes = openings.filter((o) => o.door.order).map((o): [number, number] => [o.u - o.door.half, o.u + o.door.half]);
+      for (const [a, b] of cut(from, until, holes)) entablature(kit, f, a, b);
+    } else if (frieze && friezeColor) {
       const y1 = H - 0.4;
       const y0 = y1 - frieze.height;
       cbox(marble, f.len, frieze.height, 0.03, at(f, f.len / 2, (y0 + y1) / 2, 0.015), f.rotY, friezeColor);
-      for (const y of [y0, y1]) cbox(trim, f.len, 0.1, 0.07, at(f, f.len / 2, y, 0.035), f.rotY);
+      // (under it an architrave in three steps, a gilt line along its top; over it a row of gilt eggs)
+      for (const [dy, h, d] of [[-0.28, 0.11, 0.045], [-0.165, 0.12, 0.06], [-0.05, 0.11, 0.085]] as const) cbox(trim, f.len, h, d, at(f, f.len / 2, y0 + dy, d / 2), f.rotY);
+      cbox(trim, f.len, 0.07, 0.07, at(f, f.len / 2, y1 + 0.015, 0.035), f.rotY);
       if (room.gilt) {
-        cbox(gilt, f.len, 0.024, 0.08, at(f, f.len / 2, y0 - 0.065, 0.04), f.rotY);
-        cbox(gilt, f.len, 0.03, 0.09, at(f, f.len / 2, y1 + 0.075, 0.045), f.rotY);
+        cbox(gilt, f.len, 0.022, 0.095, at(f, f.len / 2, y0 + 0.018, 0.0475), f.rotY);
+        cbox(gilt, f.len, 0.1, 0.05, at(f, f.len / 2, y1 + 0.1, 0.025), f.rotY);
+        const n = opts.relief === false ? 0 : Math.round(f.len / 0.15);
+        for (let i = 0; i < n; i++) {
+          const egg = new THREE.OctahedronGeometry(0.055, 0);
+          egg.scale(0.95, 1.05, 0.7);
+          gilt.add(egg, onWall(f, (f.len * (i + 0.5)) / n, 0.055).multiply(T(0, y1 + 0.1, 0)));
+        }
+      }
+      // the entablature steps forward over each bay of marble
+      for (const n of plan.niches) {
+        if (n.shell !== index || n.side !== side) continue;
+        const u = f.u(n.at);
+        const w = 2 * n.half - 0.1;
+        cbox(trim, w, 0.34, 0.15, at(f, u, y0 - 0.165, 0.075), f.rotY);
+        cbox(marble, w - 0.04, frieze.height - 0.05, 0.13, at(f, u, (y0 + y1) / 2, 0.065), f.rotY, friezeColor);
+        if (room.gilt) cbox(gilt, w + 0.02, 0.022, 0.165, at(f, u, y0 + 0.018, 0.0825), f.rotY);
       }
     }
+  }
+
+  /** An opening with columns in it: its jambs, a black threshold, the columns and what they carry. */
+  function columnedOpening(f: WallFrame, op: Opening, order: "arch" | "beam") {
+    const { door: d, u, depth: D } = op;
+    const dw = d.half;
+    const foot = room.entablature ? H - room.entablature.height : H;
+    walls.quad(at(f, u - dw, 0), f.n.clone().multiplyScalar(-D), V(0, foot, 0));
+    walls.quad(at(f, u + dw, 0, -D), f.n.clone().multiplyScalar(D), V(0, foot, 0));
+    const p0 = at(f, u - dw, 0, -D);
+    const p1 = at(f, u + dw, 0, 0);
+    floorQuad(Math.min(p0.x, p1.x), Math.max(p0.x, p1.x), Math.min(p0.z, p1.z), Math.max(p0.z, p1.z));
+    cbox(marble, 2 * dw, 0.012, D, at(f, u, 0.002, -D / 2), f.rotY, col("#1d1b1a"));
+    screenOfColumns(kit, f, u, dw, D, order, SCREEN, d.text);
   }
 
   /** A cord on slim posts (or a flat steel rail on flat posts) along a wall, out from it. */
   function guardRun(f: WallFrame, u0: number, u1: number) {
     if (!guard || u1 - u0 < 0.9) return;
     const n = Math.max(1, Math.round((u1 - u0) / (guard.kind === "cord" ? 2.7 : 1.9)));
+    const iron = guard.posts ? col(guard.posts) : steel;
     const h = guard.height;
     for (let i = 0; i <= n; i++) {
       const p = at(f, u0 + ((u1 - u0) * i) / n, 0, guard.out);
       if (guard.kind === "cord") {
-        paint.add(new THREE.CylinderGeometry(0.105, 0.115, 0.016, 14), T(p.x, 0.008, p.z), steel);
-        paint.add(new THREE.CylinderGeometry(0.011, 0.011, h, 6), T(p.x, h / 2, p.z), steel);
+        paint.add(new THREE.CylinderGeometry(0.105, 0.115, 0.016, 14), T(p.x, 0.008, p.z), iron);
+        paint.add(new THREE.CylinderGeometry(0.011, 0.011, h, 6), T(p.x, h / 2, p.z), iron);
       } else cbox(paint, 0.045, h, 0.012, p.clone().setY(h / 2), f.rotY, steel);
     }
     const mid = at(f, (u0 + u1) / 2, guard.kind === "cord" ? h - 0.04 : h, guard.out);
-    if (guard.kind === "cord") cbox(paint, u1 - u0, 0.012, 0.012, mid, f.rotY, col("#3b3936"));
+    if (guard.kind === "cord") cbox(paint, u1 - u0, 0.012, 0.012, mid, f.rotY, col(guard.color ?? "#3b3936"));
     else cbox(paint, u1 - u0 + 0.045, 0.012, 0.05, mid, f.rotY, steel);
   }
 
@@ -297,26 +398,79 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
     const y1 = frieze ? H - 0.4 - frieze.height - 0.05 : topY;
     cbox(marble, 2 * half + 0.24, ph - 0.1, 0.32, at(f, u, (ph - 0.1) / 2, 0.16), f.rotY, pedColor);
     cbox(trim, 2 * half + 0.34, 0.1, 0.38, at(f, u, ph - 0.05, 0.19), f.rotY);
-    cbox(marble, 2 * half, y1 - ph, 0.07, at(f, u, (y1 + ph) / 2, 0.035), f.rotY, pale);
+    const { r: nr, y0: ny, y1: nt } = nicheShape(half, topY);
+    // the slab behind the pilasters, the niche's round-headed opening cut out of it
+    const slab = new THREE.Shape();
+    slab.moveTo(-half, ph);
+    slab.lineTo(half, ph);
+    slab.lineTo(half, y1);
+    slab.lineTo(-half, y1);
+    slab.closePath();
+    const open = new THREE.Path();
+    open.moveTo(-nr, ny);
+    open.lineTo(-nr, nt);
+    open.absarc(0, nt, nr, Math.PI, 0, true);
+    open.lineTo(nr, ny);
+    open.closePath();
+    slab.holes.push(open);
+    marble.add(new THREE.ShapeGeometry(slab, 14), onWall(f, u, 0.07), pale);
+    for (const s of [-1, 1]) cbox(marble, 0.012, y1 - ph, 0.07, at(f, u + s * (half - 0.006), (y1 + ph) / 2, 0.035), f.rotY, pale);
+    const shaded = pale.clone().multiplyScalar(0.86);
     for (const s of [-1, 1]) {
-      const pu = u + s * (half - 0.24);
-      cbox(marble, 0.4, y1 - ph - 0.55, 0.13, at(f, pu, ph + (y1 - ph - 0.55) / 2, 0.135), f.rotY, pale);
-      cbox(gilt, 0.46, 0.09, 0.19, at(f, pu, ph + 0.045, 0.14), f.rotY);
-      cbox(gilt, 0.44, 0.42, 0.17, at(f, pu, y1 - 0.26, 0.14), f.rotY);
-      cbox(trim, 0.52, 0.07, 0.22, at(f, pu, y1 - 0.035, 0.16), f.rotY);
+      const pu = u + s * (half - 0.36);
+      const cap = 0.56;
+      cbox(marble, 0.44, y1 - ph - cap, 0.13, at(f, pu, ph + (y1 - ph - cap) / 2, 0.135), f.rotY, shaded);
+      cbox(gilt, 0.54, 0.09, 0.22, at(f, pu, ph + 0.045, 0.14), f.rotY);
+      cbox(gilt, 0.49, 0.07, 0.19, at(f, pu, ph + 0.125, 0.14), f.rotY);
+      const m = onWall(f, pu, 0.1).multiply(T(0, y1 - cap, 0));
+      if (opts.relief === false) cbox(gilt, 0.5, cap, 0.2, at(f, pu, y1 - cap / 2, 0.17), f.rotY);
+      else pilasterCapital(0.44, cap, (g) => gilt.add(g, m.clone()));
     }
-    // the niche: a shadowed recess with a round head, a band round it
-    const nw = 2 * half - 1.5;
-    const ny = ph + 0.55;
-    const nh = Math.min(2.5, y1 - ny - 1.4);
-    const dark = pale.clone().multiplyScalar(0.5);
-    cbox(paint, nw, nh, 0.012, at(f, u, ny + nh / 2, 0.076), f.rotY, dark);
-    const head = new THREE.Shape();
-    head.absarc(0, 0, nw / 2, 0, Math.PI, false);
-    paint.add(new THREE.ShapeGeometry(head, 16), onWall(f, u, 0.082).multiply(T(0, ny + nh, 0)), dark);
-    for (const s of [-1, 1]) cbox(trim, 0.07, nh, 0.03, at(f, u + s * (nw / 2 + 0.035), ny + nh / 2, 0.085), f.rotY);
-    trim.add(new THREE.TorusGeometry(nw / 2 + 0.035, 0.035, 5, 20, Math.PI), onWall(f, u, 0.085).multiply(T(0, ny + nh, 0)));
-    cbox(trim, nw + 0.3, 0.08, 0.16, at(f, u, ny - 0.04, 0.11), f.rotY);
+    // the niche goes back into the wall: a half round of marble, a quarter sphere over it, a sill
+    const N = 12;
+    const M = 6;
+    const pos: number[] = [];
+    const idx: number[] = [];
+    const deep = 0.9;
+    const row = (y: number, k: number) => {
+      for (let i = 0; i <= N; i++) {
+        const a = Math.PI - (Math.PI * i) / N;
+        pos.push(nr * k * Math.cos(a), y, 0.07 - nr * k * deep * Math.sin(a));
+      }
+    };
+    row(ny, 1);
+    row(nt, 1);
+    for (let j = 1; j <= M; j++) row(nt + nr * Math.sin((j / M) * (Math.PI / 2)), Math.cos((j / M) * (Math.PI / 2)));
+    for (let j = 0; j <= M; j++) for (let i = 0; i < N; i++) { const a = j * (N + 1) + i; const c = a + N + 1; idx.push(a, a + 1, c + 1, a, c + 1, c); }
+    const hollow = new THREE.BufferGeometry();
+    hollow.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    hollow.setIndex(idx);
+    hollow.computeVertexNormals();
+    marble.add(hollow, onWall(f, u), pale.clone().multiplyScalar(0.72));
+    const foot = new THREE.CircleGeometry(nr, 16, 0, Math.PI);
+    foot.rotateX(-Math.PI / 2);
+    foot.scale(1, 1, deep);
+    marble.add(foot, onWall(f, u, 0.07).multiply(T(0, ny + 0.002, 0)), shaded);
+    for (const s of [-1, 1]) cbox(trim, 0.06, nt - ny, 0.035, at(f, u + s * (nr + 0.03), (ny + nt) / 2, 0.082), f.rotY);
+    trim.add(new THREE.TorusGeometry(nr + 0.03, 0.03, 5, 20, Math.PI), onWall(f, u, 0.08).multiply(T(0, nt, 0)));
+    cbox(trim, 2 * nr + 0.24, 0.07, 0.13, at(f, u, ny - 0.035, 0.1), f.rotY);
+    // a sunk panel above it, outlined
+    const pb = nt + nr + 0.4;
+    const pt = y1 - 0.75;
+    if (pt - pb > 0.3) {
+      const pw = nr * 0.92;
+      for (const y of [pb, pt]) cbox(trim, 2 * pw, 0.03, 0.03, at(f, u, y, 0.08), f.rotY);
+      for (const s of [-1, 1]) cbox(trim, 0.03, pt - pb, 0.03, at(f, u + s * pw, (pt + pb) / 2, 0.08), f.rotY);
+    }
+  }
+
+  /** The niche in a bay of marble: half its width, its sill, where its round head springs. */
+  function nicheShape(half: number, topY: number) {
+    const ph = pedestal?.height ?? dado?.height ?? 0.8;
+    const top = frieze ? H - 0.4 - frieze.height - 0.05 : topY;
+    const r0 = Math.min(0.46, half - 0.68);
+    const y0 = ph + 0.32;
+    return { r: r0, y0, y1: y0 + Math.min(1.95, top - y0 - 2.2) };
   }
 
   /** The jambs and head of an opening through the wall, and what stands in a door that stays shut. */
@@ -450,16 +604,18 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
     if (s.shell !== index) continue;
     const m = new THREE.Matrix4().makeRotationY(s.rotationY).setPosition(s.x, 0, s.z);
     const gw = Math.max(2.2, s.w + 1.5);
-    const y0 = Math.max(0.9, s.y - 0.9 - s.h / 2);
-    const y1 = s.y + s.h / 2 + 1.9;
+    const y0 = Math.max(1, s.y - 0.5 - s.h / 2);
+    const y1 = s.y + s.h / 2 + 1.75;
     const pale = col("#d9d7d0");
     const part = (w: number, h: number, d: number, x: number, y: number, z: number, c: THREE.Color) =>
       paint.add(new THREE.BoxGeometry(w, h, d), m.clone().multiply(T(x, y, z)), c);
     for (const sx of [-1, 1]) part(0.05, y1 - y0, 0.09, sx * (gw / 2), (y0 + y1) / 2, 0.02, pale);
     for (const y of [y0, y1]) part(gw + 0.05, 0.05, 0.09, 0, y, 0.02, pale);
-    // the shelf, and the wall dark behind the glass
-    part(gw + 1.1, 0.13, 0.78, 0, y0 - 0.13, 0.39, col("#b78a52"));
-    part(gw + 1.1, 0.5, 0.06, 0, y0 - 0.44, 0.03, col("#a87c48"));
+    // the panel over it that lifts, outlined, and the oak shelf at its foot
+    const line = col("#5b626b");
+    for (const sx of [-1, 1]) part(0.02, 0.52, 0.02, sx * (gw / 2), y1 + 0.28, 0.01, line);
+    part(gw, 0.02, 0.02, 0, y1 + 0.54, 0.01, line);
+    part(gw + 0.2, 0.28, 0.42, 0, y0 - 0.17, 0.21, col("#a5815d"));
   }
 
   // ---- the ceiling's section across the room: its height at x (an arch's faces fill what is above it)
@@ -523,8 +679,32 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
     local(batch, tmp.build(false), undefined, color);
   };
 
-  if (barrel) barrelVault();
+  let domeSkin: DomePart[] = [];
+  if (domed) domeSkin = dome(kit, cc, Math.min(W, L) / 2, opts.relief ? 0.14 : 0.4);
+  else if (barrel && room.flankLights) flankLitVault(kit);
+  else if (barrel) barrelVault();
   else coveCeiling();
+  if (room.hungTrack) hungTrack(kit, room.hungTrack.inset, room.hungTrack.y);
+  if (cc > 0 && !domed && r > 0) {
+    // over a cut corner its wall goes on up to the coves
+    for (const s of slants(sh, cc)) {
+      const f = slantFrame(s);
+      ceiling.quad(at(f, 0, H), f.t.clone().multiplyScalar(f.len), V(0, rise, 0));
+    }
+  }
+  const gr = plan.gratings.find((g) => g.shell === index);
+  if (gr) {
+    const n = gr.every ? Math.max(1, Math.round(L / gr.every)) : 1;
+    for (let i = 0; i < n; i++) for (const s of [-1, 1]) grating(kit, s * gr.out, -L / 2 + (L * (i + 0.5)) / n, gr.w, gr.l);
+  }
+
+  /** What stands in the end wall of a vault, above its cornice: the arch of a door with columns, or nothing. */
+  function vaultEnd(low: boolean): VaultEnd {
+    const side: Side = sh.alongX ? (low ? "w" : "e") : low ? "n" : "s";
+    const s = screens.find((x) => x.side === side && x.order === "arch");
+    const skin = skins.flatMap((p) => p.on).find((o) => o.part === "end" && o.side === side);
+    return { arch: s ? screenArch(s.half) : null, skin: skin ? skin.t?.[1] ?? 1 : undefined, wall: !screens.some((x) => x.side === side) };
+  }
 
   /** One round vault from wall to wall, glazed along its crown between ribs; a cornice at its springing. */
   function barrelVault() {
@@ -536,7 +716,8 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
         const lz = a.at - (sh.alongX ? cx : cz);
         return [lz - a.depth, lz + a.depth];
       });
-    for (const q of runs.filter((x) => x.long)) {
+    if (room.coffers) cofferedVault(kit, tg * (Math.PI / 2), [vaultEnd(true), vaultEnd(false)], figure);
+    for (const q of room.coffers ? [] : runs.filter((x) => x.long)) {
       const tmp = new GeoBatch();
       tmp.sweep(coveArc(0, tg, 0, 14), q.a, q.b, q.n, 60);
       local(ceiling, tmp.build(false));
@@ -551,7 +732,8 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
     }
     // the curb the glass sits on, either side: a moulding, a gilt line under it
     const edge = coveArc(tg, tg, 0, 1)[0];
-    for (const s of [-1, 1]) {
+    const carved = room.vaultEdge ? col(room.vaultEdge) : null;
+    for (const s of room.coffers || carved ? [] : [-1, 1]) {
       const x = s * (hw - edge[0]);
       lbox(trim, 0.26, 0.2, L, x + s * 0.06, edge[1] - 0.04, 0);
       if (room.gilt) lbox(gilt, 0.05, 0.05, L, x + s * 0.2, edge[1] - 0.16, 0);
@@ -585,13 +767,68 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
       local(batch, g);
     };
     for (const [z0, z1] of cut0) strip(ceiling, Math.max(-L / 2, z0), Math.min(L / 2, z1));
+    // (carved leaves all round each field of glass: a roll that swells and draws in)
+    const roll = (at: (s: number) => THREE.Vector3, out: (s: number) => THREE.Vector3, along: THREE.Vector3 | null, len: number) => {
+      const n = Math.max(2, Math.round(len / (opts.relief === false ? 0.9 : 0.16)) * 2);
+      const sides = 5;
+      const pos: number[] = [];
+      const idx: number[] = [];
+      for (let i = 0; i <= n; i++) {
+        const s = (len * i) / n;
+        const c = at(s);
+        const o = out(s);
+        const w = along ? new THREE.Vector3().crossVectors(along, o) : V(0, 0, 1);
+        const rad = i % 2 ? 0.15 : 0.105;
+        for (let j = 0; j <= sides; j++) {
+          const a = Math.PI * (j / sides);
+          const p = c.clone().addScaledVector(w, Math.cos(a) * 0.17).addScaledVector(o, Math.sin(a) * rad);
+          pos.push(p.x, p.y, p.z);
+        }
+        if (i) for (let j = 0; j < sides; j++) {
+          const a = (i - 1) * (sides + 1) + j;
+          const c1 = a + sides + 1;
+          if (along) idx.push(a, c1 + 1, a + 1, a, c1, c1 + 1);
+          else idx.push(a, a + 1, c1 + 1, a, c1 + 1, c1);
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      return g;
+    };
+    const a0 = Math.acos(gx / hw);
+    /** On the vault at an angle from its west or north springing: the place, the way in from it. */
+    const on = (a: number, z: number) => V(-hw * Math.cos(a), b + rise * Math.sin(a), z);
+    const inward = (a: number) => V(Math.cos(a) / hw, -Math.sin(a) / rise, 0).normalize();
+    if (carved)
+      for (const [z0, z1] of cut(-L / 2, L / 2, cut0)) {
+        for (const a of [a0, Math.PI - a0]) local(paint, roll((s) => on(a, z0 + s), () => inward(a), V(0, 0, 1), z1 - z0), undefined, carved);
+        const arc = (Math.PI - 2 * a0) * Math.sqrt((hw * hw + rise * rise) / 2);
+        for (const z of [z0 + 0.05, z1 - 0.05]) local(paint, roll((s) => on(a0 + ((Math.PI - 2 * a0) * s) / arc, z), (s) => inward(a0 + ((Math.PI - 2 * a0) * s) / arc), null, arc), undefined, carved);
+      }
+    // a plain band across the vault: a sunk panel in it, outlined
+    for (const a of plan.arches) {
+      if (a.shell !== index || !a.plain) continue;
+      const lz = a.at - (sh.alongX ? cx : cz);
+      const [lo, hi] = [a0 * 0.9, Math.PI - a0 * 0.9];
+      const curve = (z: number) => new THREE.CatmullRomCurve3(Array.from({ length: 17 }, (_, i) => on(lo + ((hi - lo) * i) / 16, z)));
+      for (const s of [-1, 1]) {
+        local(trim, new THREE.TubeGeometry(curve(lz + s * (a.depth - 0.62)), 28, 0.05, 5, false));
+        const p = on(s < 0 ? lo : hi, lz);
+        local(trim, new THREE.CylinderGeometry(0.05, 0.05, 2 * (a.depth - 0.62), 5), new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(p));
+      }
+    }
+    const pane = room.glazing?.pane;
+    const bayLen = pane && room.glazing?.heavy ? (Array.isArray(pane) ? pane[1] : pane) * room.glazing.heavy[1] : 3.3;
     for (const [z0, z1] of cut(-L / 2, L / 2, cut0)) {
-      const n = Math.max(1, Math.round((z1 - z0) / 3.3));
+      const n = Math.max(1, Math.round((z1 - z0) / bayLen));
       for (let i = 0; i < n; i++) {
         const za = z0 + ((z1 - z0) * i) / n;
         strip(glass, za, z0 + ((z1 - z0) * (i + 1)) / n);
         if (i > 0) rib(za, 0.07);
       }
+      if (carved) continue;
       rib(z0 + 0.06, 0.1);
       rib(z1 - 0.06, 0.1);
     }
@@ -602,8 +839,10 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
         const a = a0 + ((Math.PI - 2 * a0) * k) / 12;
         pts.push(V(-hw * Math.cos(a), b + rise * Math.sin(a) - rad * 0.4, z));
       }
-      local(trim, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 14, rad, 5, false));
+      const bars = (room.coffers || carved) && room.glazing?.bars ? col(room.glazing.bars) : null;
+      local(bars ? paint : trim, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 14, rad, 5, false), undefined, bars ?? undefined);
     }
+    if (room.coffers) return;
     // the end walls above the cornice: a round-headed field
     for (const [z, flip] of [[-L / 2, false], [L / 2, true]] as const) {
       const lun = new THREE.Shape();
@@ -680,14 +919,25 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
     if (r > 0) {
       // a quarter circle, or (a vault that rises more than it reaches in) a quarter ellipse
       const round = Math.abs(rise - r) < 0.01;
+      const pieced = room.coveArt?.kind === "lunettes" || room.coveArt?.kind === "ribs";
       const cove: [number, number][] = round ? coveProfile(r, b, spec.kind === "vault" ? 20 : 8) : coveArc(0, 1);
       const bed: [number, number][] = [[0, b - 0.07], [0.025, b - 0.07], [0.032, b - 0.055], [0.032, b - 0.035], [0.045, b - 0.02], [0.045, b], [0, b + 0.001]];
       for (const q of runs) {
-        lc.ceiling.sweep(cove, q.a, q.b, q.n, 50);
-        if (spec.kind === "vault" && skinned("attic")) continue;
+        if (!pieced) lc.ceiling.sweep(cove, q.a, q.b, q.n, 50);
+        if (spec.kind === "vault" && (skinned("attic") || room.entablature)) continue;
         if (spec.kind === "vault") {
           (room.giltCornice ? lc.gilt : lc.trim).sweep(VAULT_CORNICE.map(([dd, hh]) => [dd, b + hh] as [number, number]), q.a, q.b, q.n);
           if (room.giltCornice) lc.gilt.sweep(VAULT_CORNICE.map(([dd, hh]) => [dd * 1.5 + 0.02, b - 0.34 + hh * 0.5] as [number, number]), q.a, q.b, q.n);
+          // (pale pearls along it)
+          if (room.pearls && opts.relief !== false) {
+            const len = runLength(q);
+            const dir = q.b.clone().sub(q.a).normalize();
+            const n = Math.round(len / 0.24);
+            for (let i = 0; i < n; i++) {
+              const p = q.a.clone().addScaledVector(dir, (len * (i + 0.5)) / n).addScaledVector(q.n, 0.1).setY(b - 0.42);
+              local(paint, new THREE.OctahedronGeometry(0.06, 0), T(p.x, p.y, p.z), col(room.pearls));
+            }
+          }
           if (room.gilt && !room.giltCornice) lc.gilt.sweep(GILT_BEAD.map(([dd, hh]) => [dd, b - 0.2 + hh] as [number, number]), q.a, q.b, q.n);
         } else lc.ceiling.sweep(bed, q.a, q.b, q.n);
       }
@@ -731,7 +981,8 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
       face(wx, hw - r, spec.z0 + r, spec.z1 - r);
       face(-wx, wx, spec.z0 + r, spec.wellZ0);
       face(-wx, wx, spec.wellZ1, spec.z1 - r);
-      const dy = spec.yGlass - yC;
+      if (room.lantern) lantern(kit);
+      const dy = room.lantern ? 0 : spec.yGlass - yC;
       lc.ceiling.quad(V(-wx, yC, spec.wellZ1), V(0, 0, spec.wellZ0 - spec.wellZ1), V(0, dy, 0));
       lc.ceiling.quad(V(wx, yC, spec.wellZ0), V(0, 0, spec.wellZ1 - spec.wellZ0), V(0, dy, 0));
       lc.ceiling.quad(V(-wx, yC, spec.wellZ0), V(2 * wx, 0, 0), V(0, dy, 0));
@@ -744,7 +995,7 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
       const edge = heavy ? lc.gilt : spec.kind === "lightbox" ? lc.trim : lc.ceiling;
       const wl = spec.wellZ1 - spec.wellZ0;
       const zm = (spec.wellZ0 + spec.wellZ1) / 2;
-      for (const s of [-1, 1]) {
+      for (const s of room.lantern && !heavy ? [] : [-1, 1]) {
         if (skinned("frame")) {
           // only the well's own sides, dark above the band
           const dark = col("#1d1a17");
@@ -754,18 +1005,28 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
         }
         edge.roundedBox(fw, fd, wl + 2 * fw, s * (wx + fw / 2), yC - fd / 2 + 0.002, zm, 0.03, 2);
         edge.roundedBox(2 * wx, fd, fw, 0, yC - fd / 2 + 0.002, s < 0 ? spec.wellZ0 - fw / 2 : spec.wellZ1 + fw / 2, 0.03, 2);
-        if (heavy) {
-          const dark = col("#1d1a17");
+        if (heavy && !room.lantern) {
+          const dark = room.entablature ? col(room.entablature.color) : col("#1d1a17");
           lbox(paint, 0.12, 0.2, wl, s * (wx - 0.06), yC + 0.06, zm, dark);
           lbox(paint, 2 * wx, 0.2, 0.12, 0, yC + 0.06, s < 0 ? spec.wellZ0 + 0.06 : spec.wellZ1 - 0.06, dark);
           // an ornament at every bay line along the frame
           for (let i = 0; i <= spec.bays.length; i++) {
             const z = i === spec.bays.length ? spec.wellZ1 : spec.bays[i].z0;
-            lc.gilt.add(new THREE.SphereGeometry(0.2, 8, 6), new THREE.Matrix4().makeScale(1.2, 0.8, 1.6).setPosition(s * (wx + fw * 0.45), yC - fd, z));
+            lc.gilt.add(new THREE.SphereGeometry(0.2, 12, 8), new THREE.Matrix4().makeScale(1.2, 0.8, 1.6).setPosition(s * (wx + fw * 0.45), yC - fd, z));
+          }
+          // (and between them carved eggs, two rows)
+          if (opts.relief !== false) {
+            const n = Math.round(wl / 0.24);
+            for (let i = 0; i < n; i++)
+              for (const x of [0.14, 0.34]) {
+                const egg = new THREE.OctahedronGeometry(0.075, 0);
+                egg.scale(0.8, 0.6, 1.25);
+                lc.gilt.add(egg, T(s * (wx + x), yC - fd, spec.wellZ0 + (wl * (i + 0.5)) / n));
+              }
           }
         }
       }
-      if (spec.beamW > 0) {
+      if (spec.beamW > 0 && !room.lantern) {
         const bars = room.glazing?.bars ? col(room.glazing.bars) : null;
         for (let i = 1; i < spec.bays.length; i++) {
           if (bars) lbox(paint, 2 * wx, spec.beamDepth, spec.beamW, 0, spec.yGlass - spec.beamDepth / 2, spec.bays[i].z0, bars);
@@ -774,7 +1035,7 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
       }
       // the glass: one quad per bay, facing down
       const halfBeam = spec.beamW / 2;
-      spec.bays.forEach((bay, i) => {
+      if (!room.lantern) spec.bays.forEach((bay, i) => {
         const z0 = bay.z0 + (i === 0 ? 0 : halfBeam);
         const z1 = bay.z1 - (i === spec.bays.length - 1 ? 0 : halfBeam);
         const g = new THREE.BufferGeometry();
@@ -796,6 +1057,14 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
   function coveOrnament() {
     const a = room.coveArt!;
     const gold = col(a.color);
+    if (a.kind === "lunettes") {
+      lunetteCoves(kit, runs, a.every ?? 3.1);
+      return;
+    }
+    if (a.kind === "ribs") {
+      ribbedCoves(kit, runs, a.every ?? 1.9, gold, col(a.ground ?? "#b98a4a"));
+      return;
+    }
     if (a.kind === "arabesque") {
       // gilt scrollwork, a repeat every so many metres along each cove, centred on it; clear of the corners
       const every = a.every ?? 4;
@@ -997,6 +1266,7 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
       const [ix, iz] = inward(o.side);
       const look = (s: number, row: Row) => {
         const p = point(o.side, s, row.d, row.y);
+        const l = o.shift ? point(o.side, s - o.shift, row.d, row.y) : p;
         // behind the walls' faces (an attic set back) the camera saw only what stands above the cornice's edge:
         // below that, what it saw lowest is carried down (a window's jambs and glass run on to the gallery's
         // floor)
@@ -1007,7 +1277,7 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
           yLook = Math.max(yLook, eye[1] + ((H + 0.2 - eye[1]) * (de - row.d)) / de);
         }
         // (the other end's photograph: looked up as there, turned about the room's middle)
-        const q = o.turned ? [2 * cx - p[0], yLook, 2 * cz - p[2]] : [p[0], yLook, p[2]];
+        const q = o.turned ? [2 * cx - l[0], yLook, 2 * cz - l[2]] : [l[0], yLook, l[2]];
         const t = photoUV(ph, q[0], q[1], q[2]);
         const inside = !!t && t[0] > 0.006 && t[0] < 0.994 && t[1] > 0.006 && t[1] < 0.994;
         return { p, t, inside };
@@ -1048,7 +1318,113 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
           idx.push(base + a, base + a + 1, base + c + 1, base + a, base + c + 1, base + c);
         }
     };
+    /** Every surface of the dome, each point where it falls on the picture. */
+    const layDome = (part: DomePart) => {
+      const g = domeMesh(part, lift * 0.4);
+      const p = g.attributes.position as THREE.BufferAttribute;
+      const base = pos.length / 3;
+      const w = part.rows[0].length;
+      const h = part.rows.length;
+      for (let i = 0; i < p.count; i++) {
+        const v = new THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(toWorld);
+        const t = photoUV(ph, v.x, v.y, v.z);
+        pos.push(v.x, v.y, v.z);
+        uv.push(t ? t[0] : 0, t ? t[1] : 0);
+        const [c, j] = [i % w, Math.floor(i / w)];
+        const o = part.outs[j][c].clone().transformDirection(toWorld);
+        outs.push(o.x, o.y, o.z);
+        // (flat along its edges, where it meets the next surface)
+        const edge = Math.min(1, (Math.min(c, w - 1 - c, j, h - 1 - j) * 0.14) / 0.3);
+        depths.push(opts.relief && part.relief ? part.relief * edge : 0);
+        turns.push(0);
+      }
+      const ix = g.index!;
+      for (let i = 0; i < ix.count; i++) idx.push(base + ix.getX(i));
+      g.dispose();
+    };
+    /** A cove's photographed stretch repeated along a side: as many as fit it, the middle of the side on the middle
+     *  of one (or between two), cut off where the coves meet on the diagonals. */
+    const layTiles = (o: PhotoPatch, tile: PhotoTile) => {
+      const half = halfOf(o.side) + back;
+      const w = tile.every;
+      const n = Math.max(1, Math.ceil((2 * half) / w)) | 1;
+      const uvAt = tileUV(tile, ph.size);
+      const [t0, t1] = o.t ?? [0, 1];
+      const J = opts.relief === false ? 8 : 14;
+      const K = opts.relief === false ? 4 : 8;
+      // (which way along the wall the picture reads from left to right, seen from inside the room)
+      const dir = o.side === "n" || o.side === "e" ? 1 : -1;
+      // (up the cove by length along it, as the photograph has it, not by angle)
+      const lengths = [0];
+      for (let j = 1; j <= 48; j++) {
+        const th = (t: number) => (t0 + (t1 - t0) * t) * (Math.PI / 2);
+        const [p, q] = [th((j - 1) / 48), th(j / 48)];
+        lengths.push(lengths[j - 1] + Math.hypot(r * (Math.cos(p) - Math.cos(q)), rise * (Math.sin(q) - Math.sin(p))));
+      }
+      const share = (t: number) => { const i = Math.min(47, Math.floor(t * 48)); return (lengths[i] + (lengths[i + 1] - lengths[i]) * (t * 48 - i)) / lengths[48]; };
+      const [ix, iz] = inward(o.side);
+      for (let k = 0; k < n; k++) {
+        const s0 = (k - n / 2) * w;
+        const base = pos.length / 3;
+        for (let j = 0; j <= J; j++) {
+          const th = (t0 + ((t1 - t0) * j) / J) * (Math.PI / 2);
+          const nd = rise * Math.cos(th);
+          const ny = -r * Math.sin(th);
+          const nl = Math.hypot(nd, ny) || 1;
+          const d = r - r * Math.cos(th) - back;
+          const reach = half - back - d;
+          for (let i = 0; i <= K; i++) {
+            const s = Math.min(reach, Math.max(-reach, s0 + (w * i) / K));
+            const p = point(o.side, s, d + (lift * nd) / nl, b + rise * Math.sin(th) + (lift * ny) / nl);
+            // (every other one the other way round: one's edge meets its own reflection, so no seam shows)
+            const x = k % 2 ? 1 - (s - s0) / w : (s - s0) / w;
+            const t = uvAt(Math.min(1, Math.max(0, dir > 0 ? x : 1 - x)), share(j / J));
+            pos.push(...p);
+            uv.push(t[0], t[1]);
+            outs.push((ix * nd) / nl, ny / nl, (iz * nd) / nl);
+            depths.push(0);
+            turns.push(0);
+            if (i && j) {
+              const a = base + (j - 1) * (K + 1) + i - 1;
+              idx.push(a, a + 1, a + K + 2, a, a + K + 2, a + K + 1);
+            }
+          }
+        }
+      }
+    };
     for (const o of ph.on) {
+      if (ph.tile) {
+        layTiles(o, ph.tile);
+        continue;
+      }
+      if (o.part === "dome") {
+        domeSkin.forEach(layDome);
+        continue;
+      }
+      if (o.part === "end") {
+        // a barrel vault's end wall: rows of points round its middle, out to a share of its half width
+        const [ix, iz] = inward(o.side);
+        const out = (o.t?.[1] ?? 1) * hw;
+        const ky = rise / hw;
+        const cell = opts.relief && o.relief ? 0.07 : 0.3;
+        const nr = Math.ceil(out / cell);
+        const na = Math.ceil((Math.PI * out) / cell);
+        const base = pos.length / 3;
+        for (let j = 0; j <= nr; j++)
+          for (let i = 0; i <= na; i++) {
+            const a = (Math.PI * i) / na;
+            const rad = (out * j) / nr;
+            const p = point(o.side, rad * Math.cos(a), lift * 0.6, H + rad * ky * Math.sin(a));
+            const t = photoUV(ph, p[0], p[1], p[2]);
+            pos.push(...p);
+            uv.push(t ? t[0] : 0, t ? t[1] : 0);
+            outs.push(ix, 0, iz);
+            depths.push(opts.relief && o.relief ? o.relief * Math.min(1, (nr - j) * 0.5) : 0);
+            turns.push(0);
+            if (i < na && j < nr) idx.push(base + j * (na + 1) + i, base + (j + 1) * (na + 1) + i, base + (j + 1) * (na + 1) + i + 1, base + j * (na + 1) + i, base + (j + 1) * (na + 1) + i + 1, base + j * (na + 1) + i + 1);
+          }
+        continue;
+      }
       const half = halfOf(o.side);
       const spans: [number, number][] = o.ends ? [[-half - back, -half + o.ends], [half - o.ends, half + back]] : [o.s ?? [-half - back, half + back]];
       const fine = !!(opts.relief && o.relief);
@@ -1086,7 +1462,7 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
         const kl = fine ? Math.ceil((ah - c) / 0.14) : 2;
         const lower: [number, number][] = Array.from({ length: kl + 1 }, (_, i) => [0, ((ah - c) * i) / kl]);
         rows = (o.plain ? upright : [...lower, [0.1, ah - c * 0.9], [0.36, ah - c * 0.45], [0.42, ah - c * 0.2], [0.3, ah - c * 0.1], [0.3, ah]]).map(
-          ([d, y]) => ({ d: d + lift - back, y: H + y, reach: half + back, nd: 1, ny: 0 })
+          ([d, y]) => ({ d: d + lift - (o.shift ? 0.008 : 0) - back, y: H + y, reach: half + back, nd: 1, ny: 0 })
         );
       }
       for (const [s0, s1] of spans) grid(o, rows, s0, s1, o.part === "cove");
@@ -1110,7 +1486,7 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
   // other, two pilasters on the wall behind them, an entablature from the wall out over the columns; the arch
   // springs from it, its two faces filling the vault above, a coffered barrel between them
   for (const arch of plan.arches) {
-    if (arch.shell !== index) continue;
+    if (arch.shell !== index || arch.plain) continue;
     const lz = arch.at - (sh.alongX ? cx : cz);
     const { half: a, spring: y0, rise: ar, depth: dz } = arch;
     const stone = col(room.archStone ?? room.frieze?.color ?? "#a8a6a2");
@@ -1131,27 +1507,14 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
       for (const k of [-1, 1]) {
         const z = lz + (k * COLUMN.apart) / 2;
         const x = s * (hw - COLUMN.out);
-        const cr = COLUMN.r;
-        const capH = 0.66;
-        const shaftTop = capTop - capH;
-        local(gilt, new THREE.BoxGeometry(2.5 * cr, 0.1, 2.5 * cr), T(x, ph + 0.05, z));
-        local(gilt, new THREE.TorusGeometry(cr * 1.12, cr * 0.16, 6, 18), new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(x, ph + 0.16, z));
-        local(gilt, new THREE.TorusGeometry(cr * 1.04, cr * 0.1, 5, 18), new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(x, ph + 0.25, z));
-        local(marble, new THREE.CylinderGeometry(cr * 0.86, cr, shaftTop - ph - 0.28, 20, 1, true), T(x, (shaftTop + ph + 0.28) / 2, z), shaft);
-        local(gilt, new THREE.TorusGeometry(cr * 0.9, cr * 0.08, 5, 18), new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(x, shaftTop + 0.02, z));
-        // a Corinthian capital: a flaring bell, two rings of leaves, an abacus
-        local(gilt, new THREE.CylinderGeometry(cr * 1.5, cr * 0.88, capH - 0.1, 16), T(x, shaftTop + (capH - 0.1) / 2, z));
-        for (const [ring, lift, size] of [[1.0, 0.25, 0.3], [1.22, 0.55, 0.26]] as const) {
-          for (let i = 0; i < 8; i++) {
-            const an = ((i + (ring > 1.1 ? 0.5 : 0)) / 8) * Math.PI * 2;
-            local(gilt, new THREE.SphereGeometry(cr * size, 6, 4), new THREE.Matrix4().makeScale(1, 1.7, 1).setPosition(x + Math.cos(an) * cr * ring, shaftTop + capH * lift, z + Math.sin(an) * cr * ring));
-          }
-        }
-        local(gilt, new THREE.BoxGeometry(3.3 * cr, 0.1, 3.3 * cr), T(x, capTop - 0.05, z));
+        const leaf0 = (g: THREE.BufferGeometry) => local(gilt, g);
+        columnParts(COLUMN.r, ph, capTop, (g) => local(marble, g, undefined, shaft), leaf0, (g, px, py, pz) => g.translate(x + px, py, z + pz), leaf0, opts.relief === false);
         // the pilaster on the wall
-        lbox(marble, 0.14, capTop - ph - 0.6, 0.56, s * (hw - 0.07), ph + (capTop - ph - 0.6) / 2, z, pale);
-        lbox(gilt, 0.2, 0.56, 0.66, s * (hw - 0.1), capTop - 0.3, z);
+        lbox(marble, 0.14, capTop - ph - 0.6, 0.5, s * (hw - 0.07), ph + (capTop - ph - 0.6) / 2, z, pale);
         lbox(gilt, 0.18, 0.1, 0.62, s * (hw - 0.09), ph + 0.05, z);
+        const m = new THREE.Matrix4().makeRotationY(s < 0 ? Math.PI / 2 : -Math.PI / 2).setPosition(s * (hw - 0.07), capTop - 0.6, z);
+        if (opts.relief === false) lbox(gilt, 0.2, 0.56, 0.6, s * (hw - 0.1), capTop - 0.3, z);
+        else pilasterCapital(0.5, 0.6, (g) => local(gilt, g, m));
       }
       // the wall between the pilasters: pale marble
       lbox(marble, 0.05, capTop - ph, COLUMN.apart - 0.56, s * (hw - 0.025), (capTop + ph) / 2, lz, pale);
@@ -1220,12 +1583,29 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
     }
   }
 
+  // ---- the cables the works hang on, from the top of their wall
+  if (room.hangers) {
+    const wire = col(room.hangers);
+    for (const p of layout.placements) {
+      if (plan.zones[p.room]?.shell !== index) continue;
+      const [x, y, z] = p.position;
+      const post = plan.partitions.find((q) => q.shell === index && !q.plinth && x > q.x0 - 0.15 && x < q.x1 + 0.15 && z > q.z0 - 0.15 && z < q.z1 + 0.15);
+      const y1 = post ? post.height - (post.portal ? 0.36 : 0) : frieze ? H - 0.75 - frieze.height : H - 0.1;
+      const y0 = y + p.h / 2;
+      // (nothing over it but the wall)
+      const over = layout.placements.some((q) => q !== p && q.rotationY === p.rotationY && Math.hypot(q.position[0] - x, q.position[2] - z) < 0.4 && q.position[1] > y);
+      if (over || y1 - y0 < 0.3) continue;
+      const m = new THREE.Matrix4().makeRotationY(p.rotationY).setPosition(x, 0, z);
+      for (const s of p.w > 0.8 ? [-1, 1] : [0]) paint.add(new THREE.BoxGeometry(0.009, y1 - y0, 0.009), m.clone().multiply(T(s * p.w * 0.36, (y0 + y1) / 2, -0.012)), wire);
+    }
+  }
+
   // ---- barriers before the most famous works: a rope on brass posts; or a rail of oak on slim legs
   const rope = col("#6e1418");
   for (const bar of layout.barriers) {
     if (plan.zones[bar.room]?.shell !== index) continue;
     if (bar.rail) {
-      const oak = col("#b78a52");
+      const oak = col("#8f6a49");
       bar.posts.forEach(([x, z], i) => {
         if (i % 3 === 0) paint.add(new THREE.CylinderGeometry(0.018, 0.018, 0.92, 8), T(x, 0.46, z), steel);
         const next = bar.posts[i + 1];
@@ -1254,7 +1634,7 @@ export function buildShell(layout: GalleryLayout, index: number, theme: GalleryT
   // ---- seating
   const set = furnitureOf(room.furniture ? { era: room.furniture } : theme);
   const pieces = layout.furniture.filter((p) => plan.zones[p.room]?.shell === index);
-  for (const p of pieces) buildFurnishing(set, { up: seat, wood: frame, metal: accent }, p);
+  for (const p of pieces) buildFurnishing(set, { up: seat, wood: frame, metal: accent }, p, opts.relief === false);
   const benchShadow = buildBenchShadows(pieces);
 
   const out: ShellGeometry = {
@@ -1297,8 +1677,18 @@ export function shellRail(sh: Pick<PlanShell, "x0" | "x1" | "z0" | "z1" | "heigh
   const W = sh.alongX ? sh.z1 - sh.z0 : sh.x1 - sh.x0;
   const L = sh.alongX ? sh.x1 - sh.x0 : sh.z1 - sh.z0;
   const spec = roomCeilingSpec(W, sh.height, -L / 2, L / 2, theme, TRACK_INSET);
+  if (theme.room.hungTrack) return { inset: theme.room.hungTrack.inset, y: sh.height + theme.room.hungTrack.y };
   if (!theme.room.noTrack) return { inset: TRACK_INSET, y: sh.height - 0.32 };
+  if (theme.room.vault === "dome") {
+    // from the ring under the dome's glass
+    const k = W / 12.3;
+    return { inset: W / 2 - 5.3 * k, y: sh.height + 3.7 * k };
+  }
   if (spec.kind === "vault" && theme.room.vault === "barrel") {
+    if (theme.room.coffers) {
+      const t = vaultTrack(W / 2, sh.height, spec.yCeil - spec.coveBase);
+      return { inset: W / 2 - t.x, y: t.y };
+    }
     // on the curb of the vault's glass
     const inset = Math.max(0.6, W / 2 - spec.wellX - 0.15);
     const rise = spec.yCeil - spec.coveBase;

@@ -113,10 +113,11 @@ export function currentQuality(): Quality {
   return current;
 }
 
-/** Whether the gallery on screen captures its reflection environment from the room (a real building's rooms
- *  always do: each has its own colours, and one stand-in would not do for them all). */
-export function capturesProbe(plan: boolean): boolean {
-  return current.probe || plan;
+/** Whether the gallery on screen captures its reflection environment from the room. The fast tier keeps a stand-in
+ *  in the room's colours (in a real building one for each room: room-env.ts), so nothing is drawn into a render
+ *  target there, and no material needs a second program for it. */
+export function capturesProbe(): boolean {
+  return current.probe;
 }
 
 export function qualityOf(tier: QualityTier): Quality {

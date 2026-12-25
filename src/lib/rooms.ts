@@ -116,11 +116,12 @@ function artistYear(artist: string): number | null {
 
 /** The floor of a plan a work belongs on: the first whose years (and nationalities, when it names any) hold it.
  *  An undated work goes to the first such floor without years, else where its artist's middle year falls. */
-function planFloor(plan: FloorSpec[], w: IndexWork, a: IndexArtist | undefined): number {
-  const open = (f: FloorSpec) => f.from == null && f.to == null && (!f.who.length || ofNation(a, f.who));
+function planFloor(plan: FloorSpec[], w: IndexWork, a: IndexArtist | undefined, only: boolean[] = []): number {
+  const open = (f: FloorSpec, i: number) => !only[i] && f.from == null && f.to == null && (!f.who.length || ofNation(a, f.who));
   const y = w[6] ?? (plan.some(open) ? null : artistYear(w[0]));
   for (let i = 0; i < plan.length; i++) {
     const f = plan[i];
+    if (only[i]) continue;
     if (f.who.length && !ofNation(a, f.who)) continue;
     if (y == null) {
       if (f.from == null && f.to == null) return i;
@@ -165,8 +166,23 @@ export function selectWorks(s: Selection): { works: IndexWork[]; floors: Floor[]
   const pinned = new Set(s.include.map(workKey).filter((k) => !excluded.has(k)));
   // a kept work may name its floor of the plan ("...@2")
   const pinnedFloor = new Map(s.include.flatMap((k) => (workFloor(k) ? [[workKey(k), workFloor(k)! - 1] as const] : [])));
-  const plan = s.floors === "plan" ? s.plan : [];
-  const fits = (w: IndexWork) => !plan.length || planFloor(plan, w, idx.artists[w[0]]) >= 0;
+  const space = s.floors === "plan" && s.plan.length ? spaceById(s.space) : null;
+  // (a real building has no floors beyond its rooms)
+  const plan = s.floors === "plan" ? (space ? s.plan.slice(0, space.rooms.length) : s.plan) : [];
+  // a real building hangs what the museum hangs in each room, unless the link leaves a work out or moves it (one
+  // the visitor keeps without naming a room stays in its own)
+  space?.rooms.forEach((r, i) => {
+    for (const key of r.works ?? []) {
+      if (excluded.has(key) || i >= plan.length) continue;
+      pinned.add(key);
+      if (!pinnedFloor.has(key)) pinnedFloor.set(key, i);
+    }
+  });
+  // (works the museum has lent to another for good: they hang there)
+  const lent = new Set((space?.lentTo ?? []).flatMap((m) => museumsById?.get(m) ?? []));
+  // (rooms that hang their own works alone)
+  const only = (space?.rooms ?? []).map((r) => !!r.only);
+  const fits = (w: IndexWork) => !plan.length || planFloor(plan, w, idx.artists[w[0]], only) >= 0;
   const score = (w: IndexWork) => Math.log10(w[7] + 10) + (FEATURED_ARTIST_SLUGS.has(w[0]) ? 1.5 : 0);
 
   const picked: Picked[] = [];
@@ -183,6 +199,7 @@ export function selectWorks(s: Selection): { works: IndexWork[]; floors: Floor[]
       if (artists.size && !artists.has(artist)) continue;
       if (excluded.size && excluded.has(`${artist}/${w[1]}`)) continue;
       if (museums.size && !(w[8] ?? []).some((m) => museums.has(m))) continue;
+      if (lent.size && (w[8] ?? []).some((m) => lent.has(m))) continue;
       const a = idx.artists[artist];
       if (nats.length && !ofNation(a, nats)) continue;
       if (wanted.time.length && !(under(era, wanted.time) || under(period, wanted.time) || under(movement, wanted.time)))
@@ -216,7 +233,7 @@ export function selectWorks(s: Selection): { works: IndexWork[]; floors: Floor[]
     const pools = plan.map(() => [] as Picked[]);
     for (const p of picked) {
       const asked = p.pinned ? pinnedFloor.get(`${p.work[0]}/${p.work[1]}`) : undefined;
-      pools[asked != null && asked < plan.length ? asked : planFloor(plan, p.work, idx.artists[p.work[0]])]?.push(p);
+      pools[asked != null && asked < plan.length ? asked : planFloor(plan, p.work, idx.artists[p.work[0]], only)]?.push(p);
     }
     const even = Math.max(4, Math.round(s.max / plan.length));
     pools.forEach((pool, i) => {

@@ -33,6 +33,7 @@
 //          and the room is walked as the building stands, room to room through its doors (no elevator)
 
 import { isGround, isRoomStyle } from "@/components/museum/theme";
+import { spaceById } from "./spaces";
 
 export interface FloorSpec {
   label: string;
@@ -81,6 +82,8 @@ export interface Selection {
 
 export const MAX_DEFAULT = 60;
 export const MAX_WORKS = 240;
+/** Floors in a plan (a real building has a room to each). */
+export const MAX_FLOORS = 20;
 
 export const EMPTY_SELECTION: Selection = {
   terms: [], artists: [], nationalities: [], museums: [], from: null, to: null, words: [], include: [],
@@ -97,8 +100,8 @@ const yearOf = (v: string) => {
   return Number.isFinite(n) && Math.abs(n) < 5000 ? n : null;
 };
 const hex = (v: string) => (/^#?[0-9a-f]{6}$/i.test(v) ? `#${v.replace("#", "").toLowerCase()}` : null);
-const WORK_KEY = /^[a-z0-9-]+\/[^,@:]+(@\d)?(:\d{1,3})?$/;
-const PIN = /^(.*?)(?:@(\d))?(?::(\d{1,3}))?$/;
+const WORK_KEY = /^[a-z0-9-]+\/[^,@:]+(@\d{1,2})?(:\d{1,3})?$/;
+const PIN = /^(.*?)(?:@(\d{1,2}))?(?::(\d{1,3}))?$/;
 
 /** A kept work: its key, the plan floor it asks for (1-based) and its place on its floor (1-based). */
 export interface Pin {
@@ -133,9 +136,14 @@ export function reorderPlan(s: Selection, order: number[]): Pick<Selection, "pla
 /** Characters a floor's label or text cannot hold (they separate the fields and the floors). */
 const clean = (v: string, n: number) => v.replace(/[~|]/g, " ").trim().slice(0, n);
 
-function parsePlan(v: string): FloorSpec[] {
+/** The most works a floor hangs, and a room of a real building (the Grande Galerie is 269 m long; it draws and loads
+ *  its works bay by bay). */
+const MAX_FLOOR_WORKS = 120;
+const MAX_SPACE_WORKS = 200;
+
+function parsePlan(v: string, most: number): FloorSpec[] {
   if (!v.trim()) return [];
-  return v.split("|").slice(0, 8).map((f) => {
+  return v.split("|").slice(0, MAX_FLOORS).map((f) => {
     const [label = "", from = "", to = "", style = "", wall = "", works = "", intro = "", who = "", ground = "", no = ""] =
       f.split("~");
     const n = parseInt(works, 10);
@@ -146,7 +154,7 @@ function parsePlan(v: string): FloorSpec[] {
       to: yearOf(to),
       style: isRoomStyle(style) ? style : null,
       wall: hex(wall),
-      works: Number.isFinite(n) ? Math.min(120, Math.max(4, n)) : null,
+      works: Number.isFinite(n) ? Math.min(most, Math.max(4, n)) : null,
       intro: clean(intro, 300) || null,
       who: who.split(",").map((x) => clean(x, 40)).filter(Boolean).slice(0, 8),
       ground: isGround(ground) ? ground : null,
@@ -170,7 +178,7 @@ export function parseSelection(p: Params): Selection {
   const max = parseInt(one(p.max), 10);
   const floor = parseInt(one(p.f), 10);
   const fs = parseInt(one(p.fs), 10);
-  const plan = parsePlan(one(p.fl));
+  const plan = parsePlan(one(p.fl), spaceById(one(p.sp)) ? MAX_SPACE_WORKS : MAX_FLOOR_WORKS);
   return {
     terms: list(p.t),
     artists: list(p.a),

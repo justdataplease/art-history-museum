@@ -22,6 +22,8 @@ const LOSSLESS = /\.(png|gif|tiff?)$/i;
 // (verified Oct 2026, CORS *): "1920px-File.png.jpg" is image/jpeg (Botticelli's
 // Madonna della Melagrana: 1.1 MB vs 6.7 MB as PNG), and a TIFF page thumb
 // with the "lossy-" prefix is a JPEG. GIF thumbs ignore the ".jpg" suffix.
+// December 2026: only those JPEGs of a PNG that Wikimedia had made before are still served; one it has not made is
+// HTTP 400 now, so a texture that gets that answer is fetched as the plain PNG thumbnail (plainThumb).
 const JPEG_THUMBABLE = /\.(png|tiff?)$/i;
 // "<N>px-", "lossy-page1-<N>px-", "lossless-page1-<N>px-" thumbnail prefixes.
 const THUMB_PREFIX = /^((?:lossy-|lossless-)?(?:page\d+-)?)(\d+)px-/;
@@ -70,6 +72,16 @@ function thumbOf(f: WikiFile, width: number, jpeg = false): string {
   }
   u.pathname = `/wikipedia/${f.project}/thumb/${f.hashPath}/${f.file}/${tail}`;
   return u.toString();
+}
+
+/** The plain thumbnail that stands in for a JPEG rendition of a PNG that Wikimedia will not make (one bucket
+ *  narrower past 1280 px: a PNG costs several times the bytes). Null for any other URL. */
+export function plainThumb(url: string): string | null {
+  const m = /^(https:\/\/upload\.wikimedia\.org\/.*\/)(\d+)(px-[^/]+\.png)\.jpg$/i.exec(url);
+  if (!m) return null;
+  const width = Number(m[2]);
+  const below = width > 1280 ? (WIKIMEDIA_THUMB_WIDTHS.filter((b) => b < width).pop() ?? width) : width;
+  return `${m[1]}${below}${m[3]}`;
 }
 
 function originalOf(f: WikiFile): string {

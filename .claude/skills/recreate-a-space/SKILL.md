@@ -159,7 +159,10 @@ the same to the eye, and show the pairs.
 - **Give the rooms their works.** The museum's entry in `src/lib/museum-rooms.ts` gets `space: "<id>"` and a
   plan whose floors are the space's rooms, in the same order (years, `who`, `works` each); works whose room is
   known are kept there (`artist/painting@N`, N the room's place). The visitor changes the hang in Make a room as
-  for any room. Hang as many as the real room does where the collection has them.
+  for any room. Hang as many as the real room does where the collection has them. A list by room
+  (`SpaceRoom.works`) must name the very picture: check each key's holder in `rooms.json` (`museums`) and its size
+  against the museum's own page, as many titles are shared (a Claude "Mill" in Boston and one in London, two
+  Madames Moitessier), and check a room's present name on the museum's site.
 - **Compare, room by room.** A views file gives each reference photograph its camera in the model (`name`,
   `ref`, `x`, `z`, `yaw`, `pitch`, `fov`, `size`: by `fit-photo.mjs`, or by eye from the plan);
   `node scripts/shot-space.mjs <slug> <dir> v1 full <url> --views views.json` shoots them and
@@ -171,5 +174,21 @@ the same to the eye, and show the pairs.
   `node scripts/fps-space.mjs <slug>`: frames a
   second on both tiers: headless Chrome on this machine draws on the integrated graphics, so the count stands
   for a weak laptop (the Denon wing: about 30 full, 50 fast, level with an artist's long gallery).
+- **Learned on the National Gallery and the second pass over the Louvre.**
+  - Two photographs of one camera (its focal length in the file's EXIF) at two distances, with one thing of known
+    size in them, give a room's width, height and depth; one photograph alone does not. The Salle des États came
+    out 2.3 m higher and 2.4 m narrower than by eye.
+  - No indoor survey: measure the museum's own printed map on the page and scale it by the building's outline in
+    OpenStreetMap.
+  - A daylit room takes `even` (its walls, stone and gilding lit evenly, the lamps on the pictures only). The tone
+    curve deepens dark colours: a dark wall needs a lighter, greyer `wall` than the photograph's (compare the
+    screenshot's pixels with the photograph's, not the hex).
+  - Classical rooms: a room's `corner` (cut corners), a door's `order` (columns under a beam or an arch), `vault:
+    "dome"`, `entablature`, `lantern`, lunettes, `floor`, `hungTrack`. A long vault: `arches` with columns, or
+    `plain` bands; `vaultEdge` (a carved border round its glass), `pearls`, `hangers` (cables to the pictures).
+  - A painted cove with a pattern: one square-on photograph of a stretch as a `tile`. A row of panels the
+    photographs stop short of: `shift`. Fit the sides' `gain` and `black` from the same part of each photograph.
+  - After any change to a shared material (marble, trim, gilding) shoot the other spaces too, beside their last
+    approved pictures.
 - What a space does not have yet: floors joined by an elevator (one level per space), sculpture on the floor,
-  rooms that are not rectangles (a rotunda is drawn as its bounding room; cut corners are flat).
+  round rooms (a rotunda is drawn as its bounding room).

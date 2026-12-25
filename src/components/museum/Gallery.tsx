@@ -291,7 +291,7 @@ export const Gallery = memo(function Gallery(props: GalleryProps) {
   return (
     <>
       <CameraLayers />
-      <EnvSetup layout={layout} theme={theme} ready={!!props.ready} runtime={runtime} />
+      <EnvSetup layout={layout} theme={theme} themes={themes} ready={!!props.ready} runtime={runtime} />
       {layout.plan && themes ? (
         <PlanRooms layout={layout} themes={themes} runtime={runtime} focused={!!props.inspect} />
       ) : (
@@ -522,7 +522,7 @@ function Warmup({ api, plan }: { api: RefObject<WarmupApi | null>; plan: boolean
   const scene = useThree((s) => s.scene);
   const camera = useThree((s) => s.camera);
   useEffect(() => {
-    const warm: WarmupApi = { run: () => precompile(gl, scene, camera, reflectionOn() || capturesProbe(plan)) };
+    const warm: WarmupApi = { run: () => precompile(gl, scene, camera, reflectionOn() || capturesProbe()) };
     api.current = warm;
     // Start right away (in parallel with the image downloads); MuseumApp
     // runs it again once the first works have arrived, which then only has

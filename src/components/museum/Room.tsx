@@ -53,11 +53,14 @@ RectAreaLightUniformsLib.init();
 export function EnvSetup({
   layout,
   theme,
+  themes,
   ready,
   runtime,
 }: {
   layout: GalleryLayout;
   theme: GalleryTheme;
+  /** A real building's: each room's own. */
+  themes?: GalleryTheme[];
   /** True once the works the probe sees have settled: every painting in a
    *  single room, the visitor's room in a suite. */
   ready: boolean;
@@ -109,8 +112,16 @@ export function EnvSetup({
       // once; never over a probe that got there first
       if (built || captured.current) return;
       built = true;
-      swapEnvironment(scene, envRef, pending, initialEnvironment(pm, layout, theme));
-      if (capturesProbe(!!layout.plan)) precompileProbeShader(gl, pm);
+      // (the entrance; after a lost context, the room the visitor is in)
+      const entry = layout.plan ? shellOf(runtime.currentRoom()) : undefined;
+      const env = initialEnvironment(pm, layout, entry !== undefined ? themes?.[entry] ?? theme : theme, entry);
+      swapEnvironment(scene, envRef, pending, env);
+      if (capturesProbe()) precompileProbeShader(gl, pm);
+      else if (entry !== undefined) {
+        // the fast tier: this is that room's environment, and stays it
+        shellNow.current = entry;
+        byShell.current.set(entry, env);
+      }
       invalidate();
     };
     invalidate();
@@ -159,7 +170,7 @@ export function EnvSetup({
 
   useEffect(() => {
     // the fast graphics tier keeps the stand-in room (quality.ts)
-    if (!capturesProbe(!!layout.plan)) return;
+    if (!capturesProbe()) return;
     if (((ready && texturesDrawn) || fallback) && !captured.current && countdown.current < 0) {
       // let the freshly settled canvases commit and upload first
       countdown.current = 3;
@@ -170,14 +181,18 @@ export function EnvSetup({
   }, [ready, texturesDrawn, fallback, invalidate, layout, theme, contextGen]);
 
   // Walking into another room of a plan: its own probe (kept from an earlier visit, or taken once the room's
-  // lights are up).
+  // lights are up); in the fast tier a stand-in in its colours.
   useEffect(() => {
     if (!layout.plan) return;
     return runtime.onRoomChange((room) => {
       const shell = shellOf(room);
       if (shell === shellNow.current || shellNow.current < 0) return;
       shellNow.current = shell;
-      const have = byShell.current.get(shell);
+      let have = byShell.current.get(shell);
+      if (!have && !capturesProbe() && pmremRef.current) {
+        have = initialEnvironment(pmremRef.current, layout, themes?.[shell] ?? theme, shell);
+        byShell.current.set(shell, have);
+      }
       if (have) swapEnvironment(scene, envRef, retired.current, have, byShell.current);
       else {
         captured.current = false;
@@ -186,7 +201,7 @@ export function EnvSetup({
       invalidate();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runtime, layout, scene, invalidate]);
+  }, [runtime, layout, scene, invalidate, theme, themes]);
 
   useFrame((state) => {
     if (countdown.current < 0 || captured.current) return;
@@ -208,7 +223,10 @@ export function EnvSetup({
     // up: every room of a suite shares the theme and section, so the one
     // probe stands for all of them (a probe of a room the visitor has left
     // would see it unlit, its exhibits unmounted).
+    // (from there other doors are in sight than from where the visitor stands)
+    runtime.showAll(true);
     const probe = captureProbe(gl, pm, scene, layout, runtime.currentRoom());
+    runtime.showAll(false);
     // test hook (see Gallery's SuiteDirector): where and when it was taken
     const w = window as unknown as { __MUSEUM_DEBUG__?: boolean; __museumProbe?: unknown };
     if (w.__MUSEUM_DEBUG__) w.__museumProbe = { room: runtime.currentRoom(), atMs: Math.round(performance.now()) };
@@ -463,11 +481,27 @@ export function createRoomMaterials(theme: GalleryTheme, roomHalf: THREE.Vector3
     // Modern rooms: track-mounted asymmetric wall-washers give the white cube
     // its even, bright walls (an even vertical wash, softening toward the
     // floor). Classical rooms get their wash from the laylight instead.
-    const washBase = new THREE.Color(theme.light.ambient).multiplyScalar(theme.room.wallWash);
+    // (a real room lit evenly by its skylight, `even`: the pictures' spots leave its walls and stone alone)
+    const noSpots = !!frame && !!theme.room.even;
+    const washBase = new THREE.Color(theme.light.ambient).multiplyScalar(noSpots ? theme.room.even! : theme.room.wallWash);
     const wash = { value: washBase.clone().multiplyScalar(0.25 + 0.75 * roomState.dim) };
-    const useWash = theme.room.wallWash > 0;
+    const useWash = noSpots || theme.room.wallWash > 0;
+    // the same light on what stands before the walls: most from above, least from below (trim, gilding and painted
+    // parts share one program)
+    const evenly = noSpots
+      ? {
+          key: "even",
+          noSpots,
+          extraUniforms: { uWash: wash },
+          extraPars: "uniform vec3 uWash;",
+          extraDirect: "reflectedLight.directDiffuse += diffuseColor.rgb * (1.0 + 0.22 * metalnessFactor) * uWash * (0.72 + 0.34 * vRoomNrm.y);",
+        }
+      : null;
     patchRoomMaterial(wall, {
+      noSpots,
       key: `wall-${finish}-${useWash ? "wash" : "nowash"}`,
+      // (damask has a sheen of its own)
+      matte: finish !== "damask" && theme.wall.roughness >= 0.85,
       roomHalf,
       frame,
       cross,
@@ -522,15 +556,18 @@ export function createRoomMaterials(theme: GalleryTheme, roomHalf: THREE.Vector3
         metalness: 0,
       }),
       {
-        key: "ceiling",
+        key: noSpots ? "ceiling-even" : "ceiling",
+        matte: true,
+        noSpots,
         roomHalf,
       frame,
         cross,
         ao: [0.42, 0.3, 0.25],
         mottle: 0.02,
         mottleScale: 0.35,
-        extraUniforms: { uUplight: uplight },
-        extraPars: "uniform vec3 uUplight;",
+        extraUniforms: noSpots ? { uUplight: uplight, uWash: wash } : { uUplight: uplight },
+        extraPars: noSpots ? "uniform vec3 uUplight;\nuniform vec3 uWash;" : "uniform vec3 uUplight;",
+        extraDirect: noSpots ? "reflectedLight.directDiffuse += diffuseColor.rgb * uWash * 0.4;" : undefined,
         extraColor: `{
   float dw = min(min(roomHalfX(vRoomPos.z) - abs(vRoomPos.x), uRoomHalf.z - abs(vRoomPos.z)), roomCrossFace(vRoomPos));
   float up = exp(-max(dw, 0.0) / 1.2);
@@ -546,7 +583,7 @@ export function createRoomMaterials(theme: GalleryTheme, roomHalf: THREE.Vector3
         roughness: stone ? 0.82 : theme.room.classical ? 0.42 : 0.6,
         metalness: 0,
       }),
-      { key: "trim", roomHalf, frame, cross, ao: [0.45, 0.25, 0.3], mottle: stone ? 0.05 : 0.0, mottleScale: 2.2 }
+      { key: "trim", ...evenly, roomHalf, frame, cross, ao: [0.45, 0.25, 0.3], mottle: stone ? 0.05 : 0.0, mottleScale: 2.2 }
     );
 
     const track = new THREE.MeshStandardMaterial({
@@ -561,7 +598,7 @@ export function createRoomMaterials(theme: GalleryTheme, roomHalf: THREE.Vector3
     // grain texture (one canvas, one upload).
     const furniture = furnitureOf(theme.room.furniture ? { era: theme.room.furniture } : theme);
     const grainy = furniture.wood.finish === "grain";
-    const woodFloor = theme.floor.kind !== "concrete" && theme.floor.kind !== "marble";
+    const woodFloor = theme.floor.kind !== "concrete" && theme.floor.kind !== "marble" && theme.floor.kind !== "inlay";
     const grain =
       woodFloor || grainy
         ? woodGrainTexture(theme.floor.kind === "oak-dark" ? "oak-dark" : "oak-light")
@@ -653,7 +690,7 @@ export function createRoomMaterials(theme: GalleryTheme, roomHalf: THREE.Vector3
         metalness: 1,
         roughness: 0.32,
       }),
-      { key: "gilt", roomHalf, frame, cross, ao: [0.45, 0.35, 0.3] }
+      { key: "gilt", ...evenly, roomHalf, frame, cross, ao: [0.45, 0.35, 0.3] }
     );
     const marble = patchRoomMaterial(
       new THREE.MeshStandardMaterial({
@@ -664,7 +701,8 @@ export function createRoomMaterials(theme: GalleryTheme, roomHalf: THREE.Vector3
         roughness: 0.18,
       }),
       {
-        key: "marble",
+        key: noSpots ? "marble-even" : "marble",
+        noSpots,
         roomHalf,
       frame,
         cross,
@@ -674,14 +712,34 @@ export function createRoomMaterials(theme: GalleryTheme, roomHalf: THREE.Vector3
   vec3 mp = vRoomPos * vec3(1.7, 1.1, 1.7);
   float n = roomNoise(mp) * 0.55 + roomNoise(mp * 2.3 + 3.1) * 0.3 + roomNoise(mp * 6.1 + 1.7) * 0.15;
   float cloud = roomNoise(mp * 0.6 + 4.0);
-  float vein = 1.0 - smoothstep(0.0, 0.018, abs(n - 0.5));
-  float vein2 = 1.0 - smoothstep(0.0, 0.01, abs(roomNoise(mp * 3.7 + 9.0) - 0.5));
   float blot = smoothstep(0.38, 0.62, roomNoise(mp * 1.3 + 7.0));
-  diffuseColor.rgb *= (0.8 + 0.22 * n + 0.2 * (cloud - 0.5)) * (0.86 + 0.24 * blot);
-  // (a dark marble's veins are pale, a pale marble's dark)
-  float mlum = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
-  vec3 pale = mlum > 0.3 ? diffuseColor.rgb * vec3(0.5, 0.44, 0.46) : min(diffuseColor.rgb * 1.9 + 0.1, vec3(0.92));
-  diffuseColor.rgb = mix(diffuseColor.rgb, pale, max(vein * 0.7 * cloud, vein2 * 0.5));
+  // (each part's own colour is laid over this one after it)
+  vec3 own = max(vColor.rgb, vec3(0.001));
+  float olum = dot(own, vec3(0.3, 0.59, 0.11));
+  verde = step(own.r * 1.02, own.g) * (1.0 - step(0.045, olum));
+  // (the veins are long streaks up the stone's slant, bent by the drifts, broken where these thin out)
+  const vec3 SLANT = vec3(0.46, 0.76, 0.46);
+  float al = dot(vRoomPos, SLANT);
+  vec3 sp = (vRoomPos - SLANT * al) * 3.4 + SLANT * al * 0.75 + (vec3(n, cloud, blot) - 0.5) * 1.5;
+  float thin = roomNoise(sp * 1.7 + 11.0);
+  float web = (1.0 - smoothstep(0.0, 0.035, abs(roomNoise(sp) - 0.5))) * smoothstep(0.35, 0.7, thin);
+  float web2 = (1.0 - smoothstep(0.0, 0.03, abs(roomNoise(sp * 2.7 + 5.0) - 0.5))) * smoothstep(0.62, 0.3, thin);
+  // (a dark marble's veins are pale, a pale marble's grey, in grey clouds that gather along them)
+  float light = smoothstep(0.12, 0.3, olum);
+  vec3 stone = own * (0.8 + 0.22 * n + 0.2 * (cloud - 0.5)) * (0.86 + 0.24 * blot);
+  float drift = smoothstep(0.42, 0.62, roomNoise(sp * 0.8 + 2.0)) * (0.4 + 0.6 * n);
+  stone *= mix(vec3(1.0), vec3(0.6, 0.61, 0.63), light * drift * 0.8);
+  vec3 veins = mix(min(own * 2.4 + 0.2, vec3(0.8)), own * vec3(0.36, 0.36, 0.39), light);
+  float soft = (1.0 - smoothstep(0.0, 0.14, abs(roomNoise(sp) - 0.5))) * smoothstep(0.3, 0.75, thin);
+  stone *= 1.0 - 0.3 * light * soft;
+  // (painted bands of porphyry red or green, and black pedestals, are clouded, not veined)
+  float plainStone = max(smoothstep(0.62, 0.8, 1.0 - own.g / max(own.r, 0.001)), max(step(own.r * 1.02, own.g), 1.0 - smoothstep(0.012, 0.03, olum)));
+  float veined = max(light, 1.0 - plainStone);
+  stone = mix(stone, veins, veined * max(web * mix(0.72, 0.42, light), web2 * mix(0.5, 0.22, light)));
+  diffuseColor.rgb *= stone / own;
+  // (a green-black marble: broad pale veins, brown clouds)
+  vec3 green = own + vec3(0.04, 0.034, 0.028) * blot + vec3(0.33, 0.34, 0.3) * (web * 0.62 + web2 * 0.4);
+  diffuseColor.rgb = mix(diffuseColor.rgb, green / own, verde);
 }`
           : `{
   vec3 mp = vRoomPos * vec3(2.2, 0.55, 2.2);
@@ -691,6 +749,12 @@ export function createRoomMaterials(theme: GalleryTheme, roomHalf: THREE.Vector3
   diffuseColor.rgb *= 0.82 + 0.36 * n;
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.82, 0.76), max(vein * 0.6, vein2 * 0.35));
 }`,
+        // (columns in a doorway stand clear of the walls: the walls' wash lights them too)
+        extraUniforms: frame ? { uWash: wash } : undefined,
+        extraPars: frame ? "uniform vec3 uWash;\nfloat verde = 0.0;" : undefined,
+        extraDirect: noSpots
+          ? "reflectedLight.directDiffuse += diffuseColor.rgb * uWash * (0.8 + 0.3 * vRoomNrm.y);"
+          : frame ? "reflectedLight.directDiffuse += verde * diffuseColor.rgb * uWash * 1.5;" : undefined,
       }
     );
 
@@ -698,7 +762,7 @@ export function createRoomMaterials(theme: GalleryTheme, roomHalf: THREE.Vector3
     // panels, a steel rail)
     const paint = patchRoomMaterial(
       new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.7, metalness: 0 }),
-      { key: "paint", roomHalf, frame, cross, ao: [0.42, 0.3, 0.25] }
+      { key: "paint", ...evenly, roomHalf, frame, cross, ao: [0.42, 0.3, 0.25] }
     );
 
     // soft contact shadow under each bench: an SDF blob, no texture, no pass
@@ -803,14 +867,16 @@ export function Room({
         grain={mats.floorGrain ?? undefined}
         cross={mats.cross}
       />
-      <mesh geometry={hall.walls} material={mats.wall} matrixAutoUpdate={false} />
-      <mesh geometry={hall.ceiling} material={mats.ceiling} matrixAutoUpdate={false} />
-      <mesh geometry={hall.trim} material={mats.trim} matrixAutoUpdate={false} />
-      <mesh geometry={hall.benchSeat} material={mats.benchSeat} matrixAutoUpdate={false} />
-      <mesh geometry={hall.benchFrame} material={mats.benchFrame} matrixAutoUpdate={false} />
-      <mesh geometry={hall.benchAccent} material={mats.benchAccent} matrixAutoUpdate={false} />
-      <mesh geometry={hall.gilt} material={mats.gilt} matrixAutoUpdate={false} />
-      <mesh geometry={hall.marble} material={mats.marble} matrixAutoUpdate={false} />
+      {/* the works first (order 0), then the room's parts, its large surfaces last: what stands before a wall has
+          then hidden it already, and the wall's pixels there are not shaded */}
+      <mesh geometry={hall.walls} material={mats.wall} matrixAutoUpdate={false} renderOrder={2} />
+      <mesh geometry={hall.ceiling} material={mats.ceiling} matrixAutoUpdate={false} renderOrder={2} />
+      <mesh geometry={hall.trim} material={mats.trim} matrixAutoUpdate={false} renderOrder={1} />
+      <mesh geometry={hall.benchSeat} material={mats.benchSeat} matrixAutoUpdate={false} renderOrder={1} />
+      <mesh geometry={hall.benchFrame} material={mats.benchFrame} matrixAutoUpdate={false} renderOrder={1} />
+      <mesh geometry={hall.benchAccent} material={mats.benchAccent} matrixAutoUpdate={false} renderOrder={1} />
+      <mesh geometry={hall.gilt} material={mats.gilt} matrixAutoUpdate={false} renderOrder={1} />
+      <mesh geometry={hall.marble} material={mats.marble} matrixAutoUpdate={false} renderOrder={1} />
       {/* small props: skipped by the floor reflection */}
       <mesh geometry={hall.track} material={mats.track} matrixAutoUpdate={false} layers={1} />
       <mesh

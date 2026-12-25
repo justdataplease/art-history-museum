@@ -45,8 +45,10 @@ export type FrameStyle = "tabernacle" | "baroque" | "gilt-simple" | "wood" | "fl
 /** parquet: oak strips laid in herringbone; chevron: long oak boards in wide chevron bands (point de Hongrie), pale;
  *  damier: the same boards in square panels, each panel's slanting the other way from its neighbours', so the
  *  floor reads as a board of light and dark squares (the Louvre's picture galleries); marble: polished
- *  white slabs with grey veins in running bond (the National Gallery in Athens); concrete: stone or concrete slabs. */
-export type FloorKind = "oak-dark" | "oak-light" | "concrete" | "parquet" | "chevron" | "damier" | "marble";
+ *  white slabs with grey veins in running bond (the National Gallery in Athens); concrete: stone or concrete slabs;
+ *  inlay: white marble in squares with small red lozenges between them, a border of black, red and blue-grey (the
+ *  National Gallery in London, Room 36). */
+export type FloorKind = "oak-dark" | "oak-light" | "concrete" | "parquet" | "chevron" | "damier" | "marble" | "inlay";
 
 /**
  * laylight — 19th-century top-lit gallery: coved cornice, flat ceiling band
@@ -60,7 +62,7 @@ export type CeilingKind = "laylight" | "lightbox" | "vault";
 
 /** Seats a real room has that no room style does (furniture.ts SEATS): flat leather daybeds on steel legs; great
  *  round sofas of padded lobes round a raised back (the Grande Galerie's); a long sofa that winds like a wave. */
-export type SeatKey = "daybed" | "lobed-borne" | "wave-sofa";
+export type SeatKey = "daybed" | "lobed-borne" | "wave-sofa" | "gallery-bench";
 
 /**
  * plaster — lime plaster / distemper with a visible trowel texture
@@ -121,19 +123,31 @@ export interface RoomStyle {
   glassHalfWidth?: number;
   /** The glass's panes across and along each bay (default: the ceiling kind's). */
   panes?: [number, number];
-  /** A plinth of marble or stone along the foot of the walls: its height and colour. */
-  dado?: { height: number; color: string };
+  /** A plinth of marble or stone along the foot of the walls: its height and colour (`plain`: without veins). */
+  dado?: { height: number; color: string; plain?: boolean };
   /** The spots' strength and softness (default: the era's, exhibit-lights.ts): a daylit palace room's are faint
    *  and wide. */
   spot?: { level: number; penumbra: number };
   /** The spots hang by the skylight, without a track of rails below the ceiling. */
   noTrack?: boolean;
+  /** Their lamps on a frame of dark rails hung on wires: how far in from the walls, how high over the cornice. */
+  hungTrack?: { inset: number; y: number };
   /** A band of marble under the cornice (the Grande Galerie's grey frieze): its height and colour. */
   frieze?: { height: number; color: string };
   /** The cornice gilded (a red salon's). */
   giltCornice?: boolean;
+  /** A row of pearls along it, in this colour. */
+  pearls?: string;
   /** The columns' pedestals: their height and marble (none: the columns stand on the floor). */
   pedestal?: { height: number; color: string };
+  /** A room of a real building lit by its skylight: walls, stone, gilding and ceiling take an even light of this
+   *  strength in place of the pictures' spots, which then light the pictures and the floor alone (no pools of
+   *  light on the walls, as in the photographs; and less to compute for most of what is on screen). */
+  even?: number;
+  /** The works hang on thin cables from the top of the wall, in this colour. */
+  hangers?: string;
+  /** A round vault's glass framed by a roll of carved leaves, in this colour (default: a plain curb). */
+  vaultEdge?: string;
   /** The marble of an arch across the gallery and of its piers. */
   archStone?: string;
   /** Another style's furniture (the red rooms' plain leather benches are a modern museum's), or seats of a
@@ -146,8 +160,9 @@ export interface RoomStyle {
   floorLane?: number;
   /** A vault's form. cove (default): coves on all four sides round a flat skylight. barrel: one round vault from
    *  wall to wall down the room, glazed along its crown between ribs (the Grande Galerie). cloister: four tall
-   *  coves rising to a painted panel, lit by round-headed windows in them (the Salon Denon). */
-  vault?: "cove" | "barrel" | "cloister";
+   *  coves rising to a painted panel, lit by round-headed windows in them (the Salon Denon). dome: a glass dome
+   *  over eight arches, for a room with cut corners (the National Gallery's Room 36). */
+  vault?: "cove" | "barrel" | "cloister" | "dome";
   /** The skylight's glazing: the bars' colour (default pale), a heavier bar every so many panes [across, along],
    *  and a pane's size in metres, or [across, along] (instead of `panes` a bay). */
   glazing?: { bars?: string; heavy?: [number, number]; pane?: number | [number, number] };
@@ -156,8 +171,21 @@ export interface RoomStyle {
   /** Ornament on the coves. arabesque: gilt scrollwork painted at intervals along them (the red rooms). stucco:
    *  panels of `ground` in gilt frames, round medallions and figures in white relief, a seated figure at the
    *  middle of each side and one in each corner (the Salon Carré). mural: painted compartments in gilt frames,
-   *  an eagle at each corner (the Salon Denon). */
-  coveArt?: { kind: "arabesque" | "stucco" | "mural"; color: string; ground?: string; every?: number };
+   *  an eagle at each corner (the Salon Denon). lunettes: a round-headed lunette cut into the coves at every bay,
+   *  its small vault meeting them in groins, painted fields between gilt ribs (`color` the gilding, `ground` the
+   *  fields, `dark` the borders, `inner` the lunettes' own walls; `glow`: how brightly it is lit from the cornice).
+   *  ribs: a sunk panel of `ground` between ribs of `color` at every bay (the National Gallery's Central Hall). */
+  coveArt?: { kind: "arabesque" | "stucco" | "mural" | "lunettes" | "ribs"; color: string; ground?: string; every?: number; dark?: string; inner?: string; glow?: number };
+  /** A classical entablature at the top of the walls instead of a cornice: its height, its stone, its frieze, and
+   *  its gilt lines (default: gilt). The walls' height is then to its top. */
+  entablature?: { height: number; color: string; frieze: string; plain?: boolean };
+  /** A barrel vault's flanks and its end walls coffered: the ground between the coffers, their stone, their panels. */
+  coffers?: { ground: string; stone: string; panel: string };
+  /** A barrel vault lit from its flanks, solid along its crown, ribs across it about this often (m). */
+  flankLights?: { every: number };
+  /** The skylight raised on walls of windows: how high they are, their colour, white arches across it about this
+   *  often (m), a flat roof instead of a gabled one. */
+  lantern?: { height: number; color: string; arches?: number; flat?: boolean };
   /** A band between the cornice and the coves: gilt panels between small pilasters (the Salon Carré's attic).
    *  `setback`: it stands this far behind the walls' faces, a gallery with a rail on the cornice before it (a
    *  pavilion's upper storey: the room is wider above its cornice). */
@@ -165,7 +193,7 @@ export interface RoomStyle {
   /** The cornice carried on brackets (a pavilion's heavy cornice). */
   brackets?: boolean;
   /** A low barrier before the walls: a cord on slim posts, or a steel rail; how far out, how high. */
-  guard?: { kind: "cord" | "rail"; out: number; height: number };
+  guard?: { kind: "cord" | "rail"; out: number; height: number; color?: string; posts?: string };
   /** A lighting beam that runs round the room, held out from the walls: how high, how far out, its colour (the
    *  Salon Carré's white trough of lamps). */
   lightBeam?: { height: number; out: number; color: string };
@@ -708,6 +736,8 @@ export interface RoomLook {
   ground?: string;
   trim?: string;
   ceiling?: string;
+  /** The floor's own colour, where it is not its kind's. */
+  floor?: string;
   /** The frames' moulding (a room of plain modern frames among the gilt). */
   frame?: Partial<GalleryTheme["frame"]>;
   light?: Partial<GalleryTheme["light"]>;
@@ -722,6 +752,7 @@ export function spaceTheme(periodSlug: string, style: string, look: RoomLook = {
     ...t,
     trim: look.trim ?? t.trim,
     ceiling: look.ceiling ?? t.ceiling,
+    floor: look.floor ? { ...t.floor, tint: look.floor } : t.floor,
     frame: { ...t.frame, ...look.frame },
     light: { ...t.light, ...look.light },
     room: { ...t.room, ...look.room },
@@ -737,6 +768,7 @@ export const GROUNDS: { key: FloorKind; label: string }[] = [
   { key: "parquet", label: "Oak parquet, herringbone" },
   { key: "chevron", label: "Pale oak in wide chevrons" },
   { key: "damier", label: "Pale oak in chequered panels" },
+  { key: "inlay", label: "Inlaid marble, black, white and red" },
 ];
 export const isGround = (k: string | null | undefined): k is FloorKind => GROUNDS.some((g) => g.key === k);
 /** Each floor's colour, sheen and slab or board width: marble polished; the others as a style has them. */
@@ -750,6 +782,8 @@ const GROUND_LOOK: Record<FloorKind, { tint: string; roughness: number; plank: n
   chevron: { tint: "#a98a5f", roughness: 0.34, plank: 0.12 },
   // the same boards in panels 1.4 m square
   damier: { tint: "#9a8566", roughness: 0.3, plank: 0.115 },
+  // stones 0.86 m across
+  inlay: { tint: "#9c988f", roughness: 0.16, plank: 0.86 },
 };
 
 const byPeriod = new Map<string, GalleryTheme>();

@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   EMPTY_SELECTION,
+  MAX_FLOORS,
   MAX_WORKS,
   hasFilters,
   parsePin,
@@ -24,6 +25,7 @@ import {
   type Selection,
 } from "@/lib/room-query";
 import { GROUNDS, ROOM_STYLES, styleSwatch } from "@/components/museum/theme";
+import { spaceById } from "@/lib/spaces";
 import { findNames, nameEntry } from "@/components/timeline/artist-search";
 import { AddWorks, type ArtistOption, type FoundWork } from "./AddWorks";
 import { useDragSort, type DragPlace } from "./drag";
@@ -104,6 +106,9 @@ function Swatch({ k }: { k: (typeof ROOM_STYLES)[number]["key"] }) {
   );
 }
 
+/** The floors to choose from (the inlaid one is drawn to one room's own shape, not a suite's). */
+const FLOORS = GROUNDS.filter((g) => g.key !== "inlay");
+
 export function RoomPicker({ terms, nationalities, artists, museums, initial }: Props) {
   const [sel, setSel] = useState<Selection>(initial);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -168,6 +173,8 @@ export function RoomPicker({ terms, nationalities, artists, museums, initial }: 
     return n < 0 ? `−${-n}` : String(n);
   };
   const plan = sel.floors === "plan";
+  // a real building to plan (src/lib/spaces.ts): its rooms stay where they are, only what hangs in them changes
+  const building = plan && !!spaceById(sel.space);
 
   // a work dragged to a new place, or to another floor of the plan: it is kept there, and every work placed by
   // hand on the floors it touched takes its new place (the rest hang in the room's order around them)
@@ -205,6 +212,7 @@ export function RoomPicker({ terms, nationalities, artists, museums, initial }: 
     axis: "y",
     handle: true,
     onDrop: (from, to) => {
+      if (building) return;
       const order = sel.plan.map((_, i) => i);
       order.splice(to.index, 0, ...order.splice(from.index, 1));
       update(reorderPlan(sel, order));
@@ -450,7 +458,7 @@ export function RoomPicker({ terms, nationalities, artists, museums, initial }: 
           <span>Floor</span>
           <select value={sel.ground ?? ""} onChange={(e) => update({ ground: e.target.value || null })}>
             <option value="">The style&apos;s own</option>
-            {GROUNDS.map((g) => <option key={g.key} value={g.key}>{g.label}</option>)}
+            {FLOORS.map((g) => <option key={g.key} value={g.key}>{g.label}</option>)}
           </select>
         </label>
         <label>
@@ -492,13 +500,13 @@ export function RoomPicker({ terms, nationalities, artists, museums, initial }: 
           <p className={styles.note}>
             A work hangs on the first floor whose years (and, if you name any, whose artists&apos; nationalities) hold
             it. Each floor can have its own style, wall colour, size and wall text; empty fields follow the room&apos;s.
-            Drag a floor by its number to move it up or down.
+            {building ? "The rooms are the building's own, in their places." : "Drag a floor by its number to move it up or down."}
           </p>
           <ol data-drag-list="floors" data-list={0} {...dragFloor}>
             {sel.plan.map((f, i) => (
               <li key={i} data-drag-item="floors" data-index={i}>
-                <span className={styles.floorNo} data-drag-handle title="Drag to move this floor">
-                  <i aria-hidden>⠿</i>
+                <span className={styles.floorNo} data-drag-handle={building ? undefined : ""} title={building ? undefined : "Drag to move this floor"}>
+                  {!building && <i aria-hidden>⠿</i>}
                   <b>{floorNo(i)}</b>
                 </span>
                 <input className={styles.floorWide} value={f.label} placeholder="Floor name" maxLength={60}
@@ -515,7 +523,7 @@ export function RoomPicker({ terms, nationalities, artists, museums, initial }: 
                 <select className={styles.floorWide} value={f.ground ?? ""} aria-label="Floor material"
                   onChange={(e) => setFloor(i, { ground: e.target.value || null })}>
                   <option value="">Room&apos;s floor</option>
-                  {GROUNDS.map((g) => <option key={g.key} value={g.key}>{g.label}</option>)}
+                  {FLOORS.map((g) => <option key={g.key} value={g.key}>{g.label}</option>)}
                 </select>
                 <span className={styles.wallRow}>
                   <input type="checkbox" checked={!!f.wall} aria-label="Own wall colour for this floor"
@@ -525,9 +533,9 @@ export function RoomPicker({ terms, nationalities, artists, museums, initial }: 
                 </span>
                 <input type="number" min={4} max={120} value={f.works ?? ""} placeholder="works" aria-label="Works on this floor"
                   onChange={(e) => setFloor(i, { works: e.target.value === "" ? null : Number(e.target.value) })} />
-                <button type="button" className={styles.floorRemove}
+                {!building && <button type="button" className={styles.floorRemove}
                   onClick={() => update(reorderPlan(sel, sel.plan.map((_, j) => j).filter((j) => j !== i)))}
-                  aria-label={`Remove floor ${floorNo(i)}`}>×</button>
+                  aria-label={`Remove floor ${floorNo(i)}`}>×</button>}
                 <input className={`${styles.floorWho} ${styles.floorWide}`} value={f.who.join(", ")} list="nationality-names"
                   placeholder="Only artists from … (optional: Italians, French …)" aria-label="Only artists of these nationalities"
                   onChange={(e) => setFloor(i, { who: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} />
@@ -539,7 +547,7 @@ export function RoomPicker({ terms, nationalities, artists, museums, initial }: 
           <datalist id="nationality-names">
             {nationalities.map((n) => <option key={n.name} value={n.name} />)}
           </datalist>
-          {sel.plan.length < 8 && (
+          {!building && sel.plan.length < MAX_FLOORS && (
             <button type="button" className={styles.restore} onClick={() => {
               const last = sel.plan[sel.plan.length - 1];
               const from = last?.to != null ? last.to + 1 : null;

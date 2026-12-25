@@ -184,7 +184,7 @@ const LOUVRE: Partial<Selection> = {
   plan: [
     floor({ label: "Salon Carré", to: 1470, who: ITALIANS, works: 26,
       intro: "Italian painting from Cimabue and Giotto to Fra Angelico and Uccello." }),
-    floor({ label: "Grande Galerie", from: 1496, to: 1800, who: ITALIANS, works: 120,
+    floor({ label: "Grande Galerie", from: 1496, to: 1800, who: ITALIANS, works: 146,
       intro: "Italian painting from Leonardo, Raphael and Mantegna to Caravaggio and the 18th century." }),
     floor({ label: "Salle des Sept-Mètres", from: 1471, to: 1495, who: ITALIANS, works: 24,
       intro: "The later 15th century in Italy." }),
@@ -310,6 +310,43 @@ const LOUVRE_NORTH: Partial<Selection> = {
   ],
 };
 
+// The National Gallery, London, main floor: the Central Hall, the Barry Rooms (32 to 40) and the rooms of later
+// painting (41 to 46), as the building stands (src/lib/spaces.ts "national-gallery-barry"). What the gallery hangs
+// in each room is with the space; the years and schools here fill the walls round it from the rest of its
+// collection. nationalgallery.org.uk (Level 2 floorplan, December 2026).
+const NATIONAL_GALLERY_LONDON: Partial<Selection> = {
+  title: "The National Gallery · Barry Rooms",
+  museums: ["national-gallery"],
+  max: 240,
+  floors: "plan",
+  space: "national-gallery-barry",
+  intro:
+    "The National Gallery in London as it stands: from the portico through the Central Hall to the domed octagon of " +
+    "the Barry Rooms, and round it from Caravaggio to Canaletto, Gainsborough, Turner, Van Gogh and Monet.",
+  plan: [
+    floor({ label: "Central Hall", works: 10, intro: "Portraits, from Veronese to Klimt." }),
+    floor({ label: "Room 39", from: 1800, to: 1850, who: ["Germans", "Norwegians", "Swiss", "French"], works: 12,
+      intro: "Landscapes in the open air, about 1800 to 1850." }),
+    floor({ label: "Room 38", from: 1800, to: 1855, who: [...FRENCH, "Spanish"], works: 16,
+      intro: "Painting and the academies: David, Ingres, Goya, Delaroche." }),
+    floor({ label: "Room 36", works: 4,
+      intro: "Claude and Turner, side by side, as Turner asked in his will." }),
+    floor({ label: "Room 37", works: 9, intro: "Europe in the 18th century: Bellotto, Panini, Batoni." }),
+    floor({ label: "Room 32 · The Julia and Hans Rausing Room", from: 1590, to: 1690, who: ITALIANS, works: 30,
+      intro: "Italian Baroque: Caravaggio, Artemisia Gentileschi, Reni and Guercino." }),
+    floor({ label: "Room 33", from: 1700, to: 1799, who: ITALIANS, works: 20, intro: "Venice in the 18th century: Canaletto, Guardi, Tiepolo." }),
+    floor({ label: "Room 34 · The Blavatnik Family Foundation Room", from: 1735, to: 1799, who: ["British"], works: 34,
+      intro: "Britain, 1740 to 1800: Hogarth, Gainsborough, Reynolds, Stubbs." }),
+    floor({ label: "Room 35", from: 1700, to: 1799, who: FRENCH, works: 15, intro: "France in the 18th century: Chardin, Boucher, Fragonard." }),
+    floor({ label: "Room 40", works: 10, intro: "Turner, Constable and Corot." }),
+    floor({ label: "Room 44 · The Wohl Galleries", from: 1883, to: 1890, who: FRENCH, works: 24, intro: "Seurat, Cézanne and Pissarro." }),
+    floor({ label: "Room 45 · The Wohl Galleries", from: 1900, to: 1915, works: 14, intro: "Painting about 1900." }),
+    floor({ label: "Room 46", from: 1891, to: 1899, who: FRENCH, works: 8, intro: "Monet." }),
+    floor({ label: "Room 43 · The Wohl Galleries", works: 18, intro: "Van Gogh and Gauguin." }),
+    floor({ label: "Room 41", from: 1856, to: 1882, who: FRENCH, works: 28, intro: "The beginnings of Impressionism." }),
+  ],
+};
+
 /** A museum's link; `floor`: the plan floor it opens on (the museum's entrance floor). */
 const room = (sel: Partial<Selection>, floor?: number) => selectionQuery({ ...EMPTY_SELECTION, ...sel }, floor);
 
@@ -341,6 +378,13 @@ export const MUSEUM_ROOMS: MuseumRoom[] = [
     city: "Paris",
     note: "The second floor, not yet to plan: French painting to Poussin, the Northern schools, Rubens' Medici cycle, French painting from La Tour to Ingres.",
     query: room(LOUVRE_NORTH),
+  },
+  {
+    slug: "national-gallery-london",
+    name: "The National Gallery",
+    city: "London",
+    note: "The Barry Rooms to plan: the Central Hall, the domed octagon and its four arms, the great red Room 32, Canaletto, Gainsborough, Turner, Van Gogh and Monet, walked room to room as the building stands.",
+    query: room(NATIONAL_GALLERY_LONDON),
   },
 ];
 

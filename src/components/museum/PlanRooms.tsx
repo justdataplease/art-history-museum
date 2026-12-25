@@ -16,10 +16,12 @@ import { createRoomMaterials } from "./Room";
 import { crossWalls } from "./room-shading";
 import { PlanFloors, type FloorPiece } from "./room-floor";
 import { ENV_INTENSITY, roomDimmers, roomState } from "./room-env";
-import { arabesqueTexture, laylightTexture, subscribeProceduralTextures } from "./textures";
+import { arabesqueTexture, laylightTexture, lunetteTexture, subscribeProceduralTextures } from "./textures";
+import { lunetteShape } from "./plan-ornament";
 import { wikiThumb } from "@/lib/img";
 import { currentQuality } from "./quality";
 import { applyRelief, reliefMap } from "./plan-relief";
+import type { PlanPhoto } from "./plan-nav";
 
 /** Environment strength while a painting is focused (dim = 0) vs at rest (1), as Room.tsx's. */
 const envDimFactor = (dim: number) => 0.3 + 0.7 * dim;
@@ -30,9 +32,16 @@ const GLASS_AREA = 80;
 /** How bright a room's glass is as a light, by its ceiling (Room.tsx Lighting). */
 const areaLevel = (t: GalleryTheme) => t.room.daylightLevel * (t.room.ceiling === "lightbox" ? 1.25 : t.room.ceiling === "vault" ? 1.15 : 1.0);
 
-/** A photograph laid on a ceiling: unlit (its light is the one it was taken in), each channel less its haze. */
-function photoMaterial(black: [number, number, number]): THREE.MeshBasicMaterial {
-  const m = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, visible: false });
+/** Until it has come: a black point, so that its material's program is the one it keeps. */
+const noPhoto = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+noPhoto.colorSpace = THREE.SRGBColorSpace;
+noPhoto.needsUpdate = true;
+
+/** A photograph laid on a ceiling: unlit (its light is the one it was taken in) and outside the renderer's tone
+ *  curve, which would take its shadows down to black a second time; each channel less its haze. */
+function photoMaterial({ black, gain }: PlanPhoto): THREE.MeshBasicMaterial {
+  // (its tone from the first frame on; the room's dimming, below, only changes it while a work is inspected)
+  const m = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, visible: false, toneMapped: false, map: noPhoto, color: new THREE.Color(...gain) });
   const uBlack = { value: new THREE.Vector3(...black) };
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uBlack = uBlack;
@@ -43,6 +52,9 @@ function photoMaterial(black: [number, number, number]): THREE.MeshBasicMaterial
   m.customProgramCacheKey = () => "plan-photo";
   return m;
 }
+
+/** Whether there is anything of it: an empty part would be drawn by a program of its own (it has no normals). */
+const drawn = (g: THREE.BufferGeometry) => (g.getAttribute("position")?.count ?? 0) > 0;
 
 export function PlanRooms({
   layout,
@@ -85,6 +97,14 @@ export function PlanRooms({
           ? laylightTexture(3, 4, { bar: 0.12 })
           : laylightTexture(g.spec.panes[0], g.spec.panes[1], { bar: tone, heavyX: t.room.glazing?.heavy?.[0] });
         const glass = new THREE.MeshBasicMaterial({ color: glassBase.clone(), map: glassMap, side: THREE.DoubleSide });
+        // coves cut by lunettes: their painting, lit from the cornice below
+        const cut = t.room.coveArt?.kind === "lunettes" ? t.room.coveArt : null;
+        const lunettes = cut
+          ? lunetteTexture(lunetteShape(g.spec.coveR, g.spec.yCeil - g.spec.coveBase, cut.every ?? 3.1), {
+              gilt: cut.color, field: cut.ground ?? "#c98a72", dark: cut.dark ?? "#7a2a24", inner: cut.inner ?? "#22382e",
+            })
+          : null;
+        const glow = cut?.glow ?? 0.1;
         // gilt scrollwork painted on the coves
         const scroll = t.room.coveArt?.kind === "arabesque" ? arabesqueTexture() : null;
         const art = scroll
@@ -99,8 +119,10 @@ export function PlanRooms({
               metalness: 0.6,
               roughness: 0.45,
             })
-          : null;
-        return { frame, mats, glass, glassBase, glassMap, art, scroll };
+          : lunettes
+            ? new THREE.MeshStandardMaterial({ map: lunettes, emissiveMap: lunettes, emissive: new THREE.Color("#ffffff"), emissiveIntensity: glow, roughness: 0.8, metalness: 0 })
+            : null;
+        return { frame, mats, glass, glassBase, glassMap, art, scroll: scroll ?? lunettes, glow: lunettes ? glow : 0 };
       }),
     [shells, themes]
   );
@@ -128,7 +150,7 @@ export function PlanRooms({
           geometry,
           photo,
           centre: [g.cx, g.cz] as [number, number],
-          material: photoMaterial(photo.black),
+          material: photoMaterial(photo),
           asked: false,
         }))
       ),
@@ -137,7 +159,7 @@ export function PlanRooms({
   useEffect(
     () => () =>
       skins.flat().forEach((s) => {
-        s.material.map?.dispose();
+        if (s.material.map !== noPhoto) s.material.map?.dispose();
         s.material.dispose();
       }),
     [skins]
@@ -145,19 +167,30 @@ export function PlanRooms({
 
   // the rooms around the visitor
   const [shown, setShown] = useState(() => runtime.shellsShown());
+  // (a ceiling's photographs are fetched when its room is two doors away)
+  const [near, setNear] = useState(() => runtime.shellsShown(2));
+  const [here, setHere] = useState(() => plan.zones[runtime.currentRoom()]?.shell ?? 0);
+  // (which of them a door shows from where the visitor stands is the runtime's to say, as they walk)
+  const groups = useRef<(THREE.Group | null)[]>([]);
+  useEffect(() => {
+    const off = groups.current.flatMap((g, i) => (g ? [runtime.attachShell(i, g)] : []));
+    return () => off.forEach((f) => f());
+  }, [runtime, shells]);
   useEffect(() => {
     const apply = () => {
       setShown(runtime.shellsShown());
+      setNear(runtime.shellsShown(2));
+      setHere(plan.zones[runtime.currentRoom()]?.shell ?? 0);
       invalidate();
     };
     apply();
     return runtime.onWindowChange(apply);
-  }, [runtime, invalidate]);
+  }, [runtime, plan, invalidate]);
 
   useEffect(() => {
     const width = currentQuality().tier === "fast" ? 960 : 1920;
     skins.forEach((list, i) => {
-      if (!(shown[i] ?? true)) return;
+      if (!(near[i] ?? true)) return;
       for (const s of list) {
         if (s.asked) continue;
         s.asked = true;
@@ -172,12 +205,11 @@ export function PlanRooms({
           }
           s.material.map = t;
           s.material.visible = true;
-          s.material.needsUpdate = true;
           invalidate();
         });
       }
     });
-  }, [skins, shown, invalidate]);
+  }, [skins, near, invalidate]);
 
   const floors = useMemo<FloorPiece[]>(
     () =>
@@ -187,8 +219,9 @@ export function PlanRooms({
         grain: rooms[i].mats.floorGrain ?? undefined,
         frame: rooms[i].frame,
         half: g.half,
+        corner: plan.shells[i].corner,
       })),
-    [shells, themes, rooms]
+    [shells, themes, rooms, plan]
   );
 
   // ---- the glass's light: a pool of area lights over the bays nearest the visitor; all dim while a work is
@@ -205,7 +238,8 @@ export function PlanRooms({
       const t = themes[zone.shell];
       // over the bay's stretch of glass: the glass runs down the room's long axis
       const wx = g.spec.wellX;
-      const along = sh.alongX ? zone.x1 - zone.x0 : zone.z1 - zone.z0;
+      const long = sh.alongX ? zone.x1 - zone.x0 : zone.z1 - zone.z0;
+      const along = t.room.vault === "dome" ? 2 * wx : long;
       const x = (zone.x0 + zone.x1) / 2;
       const z = (zone.z0 + zone.z1) / 2;
       if (a.position.x !== x || a.position.z !== z) {
@@ -224,6 +258,9 @@ export function PlanRooms({
   const apply = (k: number) => {
     placeAreas(k);
     rooms.forEach((r) => r.glass.color.copy(r.glassBase).multiplyScalar(0.22 + 0.78 * k));
+    rooms.forEach((r) => {
+      if (r.glow && r.art) r.art.emissiveIntensity = r.glow * (0.3 + 0.7 * k);
+    });
     skins.flat().forEach((s) => s.material.color.setRGB(...s.photo.gain).multiplyScalar(0.25 + 0.75 * k));
     scene.environmentIntensity = ENV_INTENSITY * envDimFactor(k);
     roomDimmers.forEach((d) => d.uniform.value.copy(d.base).multiplyScalar(0.25 + 0.75 * k));
@@ -257,26 +294,37 @@ export function PlanRooms({
 
   return (
     <group>
-      <PlanFloors pieces={floors} shown={shown} />
+      <PlanFloors pieces={floors} shown={shown} runtime={runtime} here={here} />
       {shells.map((g, i) => {
         const m = rooms[i].mats;
+        // drawn from the nearest to the farthest, so that what is hidden is never shaded: the works first (order
+        // 0), then the visitor's room, its small parts before its walls, then the rooms its doors show (each
+        // room's parts are one mesh about the origin: their distance tells three.js nothing)
+        const near = i === here ? 1 : 4;
+        const far = near + 1;
         return (
           <group key={plan.shells[i].id} visible={shown[i] ?? true}>
-            <mesh geometry={g.walls} material={m.wall} matrixAutoUpdate={false} />
-            <mesh geometry={g.ceiling} material={m.ceiling} matrixAutoUpdate={false} />
-            <mesh geometry={g.trim} material={m.trim} matrixAutoUpdate={false} />
-            <mesh geometry={g.gilt} material={m.gilt} matrixAutoUpdate={false} />
-            <mesh geometry={g.marble} material={m.marble} matrixAutoUpdate={false} />
-            <mesh geometry={g.paint} material={m.paint} matrixAutoUpdate={false} />
-            {rooms[i].art && <mesh geometry={g.art} material={rooms[i].art!} matrixAutoUpdate={false} renderOrder={2} />}
-            <mesh geometry={g.benchSeat} material={m.benchSeat} matrixAutoUpdate={false} />
-            <mesh geometry={g.benchFrame} material={m.benchFrame} matrixAutoUpdate={false} />
-            <mesh geometry={g.benchAccent} material={m.benchAccent} matrixAutoUpdate={false} />
-            <mesh geometry={g.benchShadow} material={m.benchShadow} matrixAutoUpdate={false} layers={1} renderOrder={1} />
-            <mesh geometry={g.glass} material={rooms[i].glass} matrixAutoUpdate={false} />
+            <group
+              ref={(el: THREE.Group | null) => {
+                groups.current[i] = el;
+              }}
+            >
+            <mesh geometry={g.walls} material={m.wall} matrixAutoUpdate={false} renderOrder={far} />
+            <mesh geometry={g.ceiling} material={m.ceiling} matrixAutoUpdate={false} renderOrder={far} />
+            {drawn(g.trim) && <mesh geometry={g.trim} material={m.trim} matrixAutoUpdate={false} renderOrder={near} />}
+            {drawn(g.gilt) && <mesh geometry={g.gilt} material={m.gilt} matrixAutoUpdate={false} renderOrder={near} />}
+            {drawn(g.marble) && <mesh geometry={g.marble} material={m.marble} matrixAutoUpdate={false} renderOrder={near} />}
+            {drawn(g.paint) && <mesh geometry={g.paint} material={m.paint} matrixAutoUpdate={false} renderOrder={near} />}
+            {rooms[i].art && drawn(g.art) && <mesh geometry={g.art} material={rooms[i].art!} matrixAutoUpdate={false} renderOrder={rooms[i].glow ? near : 2} />}
+            {drawn(g.benchSeat) && <mesh geometry={g.benchSeat} material={m.benchSeat} matrixAutoUpdate={false} renderOrder={near} />}
+            {drawn(g.benchFrame) && <mesh geometry={g.benchFrame} material={m.benchFrame} matrixAutoUpdate={false} renderOrder={near} />}
+            {drawn(g.benchAccent) && <mesh geometry={g.benchAccent} material={m.benchAccent} matrixAutoUpdate={false} renderOrder={near} />}
+            {drawn(g.benchShadow) && <mesh geometry={g.benchShadow} material={m.benchShadow} matrixAutoUpdate={false} layers={1} renderOrder={1} />}
+            {drawn(g.glass) && <mesh geometry={g.glass} material={rooms[i].glass} matrixAutoUpdate={false} renderOrder={far} />}
             {skins[i].map((s, k) => (
-              <mesh key={k} geometry={s.geometry} material={s.material} matrixAutoUpdate={false} />
+              <mesh key={k} geometry={s.geometry} material={s.material} matrixAutoUpdate={false} renderOrder={near} />
             ))}
+            </group>
           </group>
         );
       })}

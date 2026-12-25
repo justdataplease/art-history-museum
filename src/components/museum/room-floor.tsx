@@ -25,6 +25,7 @@ import {
 import { concreteTexture, woodGrainTexture } from "./textures";
 import { onReflection, reflectionOn } from "./quality";
 import type { GalleryTheme } from "./theme";
+import type { SuiteRuntime } from "./suite-runtime";
 
 const RESOLUTION = 512;
 
@@ -51,6 +52,8 @@ interface FloorProps {
   theme: GalleryTheme;
   /** A wooden floor's grain, owned by the caller (the benches share it). */
   grain?: THREE.Texture;
+  /** The room's corners cut off, this far along each wall. */
+  corner?: number;
   /** A suite's cross walls (room AO along their foot). */
   cross?: CrossWalls;
   /** One room of a real building's plan: where it stands and how it is turned (room-shading.ts), so its boards
@@ -59,14 +62,15 @@ interface FloorProps {
 }
 
 function createFloorMaterial(
-  { W, L, H, theme, grain, cross, frame }: FloorProps,
+  { W, L, H, theme, grain, cross, frame, corner }: FloorProps,
   tReflect: THREE.Texture,
   tReflectBlur: THREE.Texture,
   textureMatrix: THREE.Matrix4
 ) {
   const kind = theme.floor.kind;
   const marble = kind === "marble";
-  const wood = kind !== "concrete" && !marble;
+  const inlay = kind === "inlay";
+  const wood = kind !== "concrete" && !marble && !inlay;
   const parquet = kind === "parquet";
   const damier = kind === "damier";
   const chevron = kind === "chevron" || damier;
@@ -108,7 +112,8 @@ function createFloorMaterial(
     uPlankVar: { value: kind === "oak-dark" ? 0.16 : parquet ? 0.18 : chevron ? 0.13 : marble ? 0.05 : 0.12 },
     // a chequer of panels: (1: the slant turns from panel to panel down the room too, half the width of a lane of
     // chevrons down the middle of the room)
-    uPanel: { value: new THREE.Vector2(damier ? 1 : 0, damier ? (theme.room.floorLane ?? 0) / 2 : 0) },
+    // (inlaid marble: how much of the room's corners is cut off)
+    uPanel: { value: new THREE.Vector2(damier ? 1 : inlay ? (corner ?? 0) : 0, damier ? (theme.room.floorLane ?? 0) / 2 : 0) },
     uOrigin: { value: new THREE.Vector2(-W / 2, -L / 2) },
     uRoomHalf: { value: new THREE.Vector3(W / 2, H, L / 2) },
     uRoomAO: { value: new THREE.Vector3(0.55, 0.32, 0.25) },
@@ -143,6 +148,7 @@ vReflUv = textureMatrix * vec4(position, 1.0);`
         "#include <common>",
         `#include <common>
 ${ROOM_NOISE_GLSL}
+${frame ? "#define ROOM_FRAMED" : ""}
 ${ROOM_AO_PARS}
 uniform sampler2D tReflect;
 uniform sampler2D tReflectBlur;
@@ -258,6 +264,56 @@ float floorJoint = 1.0;
   floorRough = (1.0 + (h2 - 0.5) * 0.18 + (wear - 0.5) * 0.14 - dirn * (0.05 + 0.05 * uPanel.x)) * mix(1.6, 1.0, floorJoint);
 }
 `
+          : inlay
+          ? `
+float floorRough = 1.0;
+float floorJoint = 1.0;
+{
+  // white marble in square stones, a small lozenge of red marble where four of them meet; round the room, from the
+  // walls in: black, a red line on white, a run of small triangles in blue-grey and white, a red line, black.
+  // Stones and edges are drawn analytically, each edge as wide as a pixel, fading to the pattern's mean far away
+  vec2 p = vRoomPos.xz;
+  float px = max(fwidth(p.x), fwidth(p.y));
+  float s = uPlank.x;
+  float far = smoothstep(0.18, 0.7, px / s);
+  float edge = min(uRoomHalf.x - abs(p.x), uRoomHalf.z - abs(p.y));
+  float slant = (uRoomHalf.x + uRoomHalf.z - uPanel.x - abs(p.x) - abs(p.y)) * 0.70710678;
+  float along = abs(p.x) / uRoomHalf.x > abs(p.y) / uRoomHalf.z ? p.y : p.x;
+  if (slant < edge) { edge = slant; along = (abs(p.x) - abs(p.y)) * 0.70710678; }
+  vec3 white = vec3(1.0);
+  vec3 black = vec3(0.045, 0.046, 0.05);
+  vec3 red = vec3(0.46, 0.27, 0.235);
+  vec3 blue = vec3(0.34, 0.38, 0.46);
+  // the field
+  vec2 c = floor(p / s + 0.5);
+  vec2 q = abs(p / s - c);
+  float d = (0.19 - (q.x + q.y)) * s * 0.70710678;
+  float loz = smoothstep(-0.5 * px, 0.5 * px, d) * (1.0 - far * 0.7);
+  float line = (1.0 - smoothstep(0.0, px + 0.004, min(q.x, q.y) * s)) * (1.0 - smoothstep(0.005, 0.03, px));
+  vec3 stone = mix(white, white * 0.62, line);
+  stone = mix(stone, red, loz);
+  #define BAND(a, b) (smoothstep(-0.5 * px, 0.5 * px, edge - (a)) * smoothstep(-0.5 * px, 0.5 * px, (b) - edge))
+  float border = smoothstep(-0.5 * px, 0.5 * px, 2.36 - edge);
+  stone = mix(stone, white, border);
+  float tb = clamp((edge - 0.98) / 0.76, 0.0, 1.0);
+  float ta = along / 0.38;
+  float rowT = floor(tb * 3.0);
+  float tri = abs(fract(ta + rowT * 0.5) - 0.5) * 2.0;
+  float triIn = smoothstep(-px * 3.0, px * 3.0, fract(tb * 3.0) - tri);
+  stone = mix(stone, blue, BAND(0.98, 1.74) * mix(triIn, 0.5, smoothstep(0.04, 0.16, px)));
+  stone = mix(stone, red, max(BAND(0.6, 0.84), BAND(1.86, 2.04)));
+  stone = mix(stone, black, max(smoothstep(-0.5 * px, 0.5 * px, 0.5 - edge), BAND(2.14, 2.36)));
+  // each stone's own drift of veins
+  vec2 id = floor(p / s) + vec2(loz * 3.0, border * 2.0);
+  float n = roomNoise(vec3(p * 1.4, id.x * 0.7)) * 0.6 + roomNoise(vec3(p * 3.9, id.y * 0.9 + 4.0)) * 0.4;
+  float vein = (1.0 - smoothstep(0.0, 0.03 + px, abs(n - 0.5))) * (1.0 - smoothstep(0.02, 0.12, px));
+  float lum = dot(stone, vec3(0.333));
+  stone *= 0.9 + 0.2 * n;
+  stone = mix(stone, lum > 0.5 ? stone * vec3(0.72, 0.72, 0.74) : stone * 1.3 + 0.045, vein * 0.55);
+  diffuseColor.rgb *= stone;
+  floorRough = 1.0 + (n - 0.5) * 0.35;
+}
+`
           : marble
           ? `
 float floorRough = 1.0;
@@ -366,7 +422,7 @@ float floorJoint = 1.0;
       .replace("#include <aomap_fragment>", `#include <aomap_fragment>\n${ROOM_AO_APPLY}`);
   };
   mat.customProgramCacheKey = () =>
-    `room-floor:${parquet ? "parquet" : chevron ? "chevron" : marble ? "marble" : wood ? "wood" : "concrete"}${frame ? ":f" : ""}`;
+    `room-floor:${parquet ? "parquet" : chevron ? "chevron" : inlay ? "inlay" : marble ? "marble" : wood ? "wood" : "concrete"}${frame ? ":f" : ""}`;
   return { mat, ownMap, uniforms };
 }
 
@@ -511,7 +567,7 @@ export function ReflectiveFloor(props: FloorProps) {
   });
 
   return (
-    <mesh ref={meshRef} rotation-x={-Math.PI / 2} material={res.mat}>
+    <mesh ref={meshRef} rotation-x={-Math.PI / 2} material={res.mat} renderOrder={2}>
       <planeGeometry args={[W, L]} />
     </mesh>
   );
@@ -528,6 +584,8 @@ export interface FloorPiece {
   frame: THREE.Vector4;
   /** Half the room across, its height, half its length. */
   half: THREE.Vector3;
+  /** Its corners cut off, this far along each wall. */
+  corner?: number;
 }
 
 /**
@@ -535,12 +593,29 @@ export interface FloorPiece {
  * ONE reflection pass (the scene mirrored in y = 0, once a frame, whatever the number of rooms). `shown[i]`: the
  * room is drawn (the rooms around the visitor).
  */
-export function PlanFloors({ pieces, shown }: { pieces: FloorPiece[]; shown: boolean[] }) {
+export function PlanFloors({
+  pieces,
+  shown,
+  runtime,
+  here,
+}: {
+  pieces: FloorPiece[];
+  shown: boolean[];
+  /** It hides the floors no door shows. */
+  runtime: SuiteRuntime;
+  /** The room the visitor is in: its floor is drawn before the others'. */
+  here: number;
+}) {
   const gl = useThree((s) => s.gl);
   const camera = useThree((s) => s.camera);
   const scene = useThree((s) => s.scene);
   const invalidate = useThree((s) => s.invalidate);
   const groupRef = useRef<THREE.Group>(null);
+  const floorGroups = useRef<(THREE.Group | null)[]>([]);
+  useEffect(() => {
+    const off = floorGroups.current.flatMap((g, i) => (g ? [runtime.attachShell(i, g)] : []));
+    return () => off.forEach((f) => f());
+  }, [runtime, pieces]);
 
   const res = useMemo(() => {
     const params = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType, generateMipmaps: false };
@@ -550,7 +625,7 @@ export function PlanFloors({ pieces, shown }: { pieces: FloorPiece[]; shown: boo
     const textureMatrix = new THREE.Matrix4();
     const floors = pieces.map((p) =>
       createFloorMaterial(
-        { W: 2 * p.half.x, L: 2 * p.half.z, H: p.half.y, theme: p.theme, grain: p.grain, frame: p.frame },
+        { W: 2 * p.half.x, L: 2 * p.half.z, H: p.half.y, theme: p.theme, grain: p.grain, frame: p.frame, corner: p.corner },
         fbo1.texture,
         fbo2.texture,
         textureMatrix
@@ -646,7 +721,14 @@ export function PlanFloors({ pieces, shown }: { pieces: FloorPiece[]; shown: boo
   return (
     <group ref={groupRef}>
       {pieces.map((p, i) => (
-        <mesh key={i} geometry={p.geometry} material={res.floors[i].mat} visible={shown[i] ?? true} matrixAutoUpdate={false} />
+        <group
+          key={i}
+          ref={(el: THREE.Group | null) => {
+            floorGroups.current[i] = el;
+          }}
+        >
+          <mesh geometry={p.geometry} material={res.floors[i].mat} visible={shown[i] ?? true} matrixAutoUpdate={false} renderOrder={i === here ? 2 : 5} />
+        </group>
       ))}
     </group>
   );

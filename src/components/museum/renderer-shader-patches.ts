@@ -25,6 +25,10 @@
 // programs without spot shadows or spot light maps, whose samplers three
 // addresses by the unrolled index (the gallery has neither).
 
+// Matte surfaces: an area light is two evaluations a pixel, the light it scatters and its mirror image. On paint,
+// fabric and plaster (roughness over 0.9) the second cannot be seen: programs with MUSEUM_MATTE defined
+// (room-shading.ts `matte`: walls and ceilings, most of what is on screen) leave it out.
+
 import * as THREE from "three";
 
 const CALL =
@@ -80,7 +84,16 @@ function patch(): void {
       chunk = chunk.replace(spot, SPOT_LOOP).replace(area, AREA_LOOP);
     }
   }
+  // (surfaces the spots are not to reach: room-shading.ts `noSpots`)
+  const gate = "#if ( NUM_SPOT_LIGHTS > 0 ) && defined( RE_Direct )";
+  if (chunk.includes(gate) && !chunk.includes("MUSEUM_NO_SPOTS")) chunk = chunk.replace(gate, `${gate} && ! defined( MUSEUM_NO_SPOTS )`);
   THREE.ShaderChunk.lights_fragment_begin = chunk;
+
+  const area = THREE.ShaderChunk.lights_physical_pars_fragment;
+  const mirror = "reflectedLight.directSpecular += lightColor * fresnel * LTC_Evaluate( normal, viewDir, position, mInv, rectCoords );";
+  if (typeof area === "string" && area.includes(mirror) && !area.includes("MUSEUM_MATTE")) {
+    THREE.ShaderChunk.lights_physical_pars_fragment = area.replace(mirror, `#ifndef MUSEUM_MATTE\n\t\t${mirror}\n\t\t#endif`);
+  }
 }
 
 patch();

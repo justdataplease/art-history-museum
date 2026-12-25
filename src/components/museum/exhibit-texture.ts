@@ -29,6 +29,7 @@
 //   tier flip back fall within.
 
 import * as THREE from "three";
+import { plainThumb } from "@/lib/img";
 
 interface Entry {
   refs: number;
@@ -247,6 +248,7 @@ async function loadWithRetry(
   signal: AbortSignal,
   onStall: () => void,
 ): Promise<ImageBitmap | HTMLImageElement> {
+  let plain = plainThumb(url);
   for (let attempt = 1; ; attempt++) {
     const b = backoff.get(url);
     const now = performance.now();
@@ -257,6 +259,13 @@ async function loadWithRetry(
       return src;
     } catch (err) {
       if (signal.aborted || isAbort(err)) throw abortError();
+      // a JPEG rendition Wikimedia will not make (a 400; an <img>, for a preloaded one, only says that it failed)
+      if (plain && (err instanceof HttpError ? !retryable(err) : !hasBitmapDecode() || hasImagePreload(url))) {
+        url = plain;
+        plain = null;
+        attempt = 0;
+        continue;
+      }
       if (!retryable(err)) throw err;
       const st = backoff.get(url) ?? { failures: 0, nextAt: 0 };
       st.failures++;

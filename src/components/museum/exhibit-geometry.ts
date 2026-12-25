@@ -280,7 +280,15 @@ export function planFixture(
     // out from the work's own wall (a room's, or a free-standing one), along it within the room
     const inset = hall.trackInset ?? TRACK_INSET;
     const y = railY - RAIL_HALF_H - ADAPTER.h / 2 + 0.003;
-    if (Math.abs(nx) > 0.5) {
+    if (Math.abs(nx) > 0.1 && Math.abs(nz) > 0.1) {
+      // across a cut corner: straight out from the work, to where the two rails meet
+      const cx = nx < 0 ? hall.rect.x1 - inset : hall.rect.x0 + inset;
+      const cz = nz < 0 ? hall.rect.z1 - inset : hall.rect.z0 + inset;
+      const out = (cx - pl.position[0]) * nx + (cz - pl.position[2]) * nz;
+      const d = out > 0.4 ? out : inset - WALL_GAP;
+      mount = new THREE.Vector3(pl.position[0] + nx * d, y, pl.position[2] + nz * d);
+      railAxis = "z";
+    } else if (Math.abs(nx) > 0.5) {
       const z = THREE.MathUtils.clamp(railAt ?? pl.position[2], hall.rect.z0 + 0.3, hall.rect.z1 - 0.3);
       mount = new THREE.Vector3(pl.position[0] + nx * (inset - WALL_GAP), y, z);
       railAxis = "z";

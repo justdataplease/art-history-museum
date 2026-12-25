@@ -100,7 +100,9 @@ WikiArt images load from `uploads*.wikiart.org`, allowed in the CSP
   the free-standing walls (bare, or in a stone surround; hung or not), the works with a known place (one may be
   a `shrine`: behind glass with a shelf and a curved rail, the Mona Lisa), and photographs of its ceiling. A
   room's link names its space (`sp=louvre-denon`); the link's floor plan then gives each room of the space its
-  works, so they are chosen, kept and moved with the room picker like any other room's.
+  works, so they are chosen, kept and moved with the room picker like any other room's. A room's own works (`works`:
+  what the museum hangs in it) take its walls first, others of its collection fill what is left; the rooms
+  themselves cannot be moved or removed in the picker. The settings panel credits the plan and the photographs.
   `plan-layout.ts` hangs each room's works on its own walls and free-standing walls, clear of doors, columns and
   niches (small works two high; `rows: 2`: great canvases in two rows), cuts a long gallery into bays that hang,
   light and load one by one, sets seats down the middle (`seatEvery`) and keeps the visitor behind a room's cord;
@@ -115,14 +117,33 @@ WikiArt images load from `uploads*.wikiart.org`, allowed in the CSP
 - **A real ceiling, photographed** (`spaces.ts` `photos`, `plan-relief.ts`): stucco figures, gilding and painted
   vaults are not modelled but taken from photographs of the room on Wikimedia Commons (loaded from there as the
   paintings are, credited in NOTICE.md). Each photograph is laid on the surfaces it shows (a side's cove, its
-  attic, the skylight's frame, a vault's flat top) from where it was taken: `scripts/fit-photo.mjs` finds the
+  attic, the skylight's frame, a vault's flat top, a dome, a barrel vault's `end` wall) from where it was taken: `scripts/fit-photo.mjs` finds the
   camera's place, turn and lens from a few places marked on the picture whose position in the room is known,
   and `plan-nav.ts` `photoUV` gives every point of the surface its place on the picture. A side without a
-  photograph of its own takes the opposite side's (`turned`); each photograph has a `gain` and `black` so the
-  sides sit together. On the full tier a patch with `relief` is raised where the photograph is light (white
+  photograph of its own takes the opposite side's (`turned`), a row of like panels is carried on past the picture's
+  edge (`shift`), and a painted cove with a repeating pattern is one photographed stretch of it (`tile`: its four
+  corners on the picture, repeated `every` so many metres, every other one mirrored so that no seam shows). Each
+  photograph has a `gain` and `black` so the sides sit together; they are drawn outside the renderer's tone curve
+  (it would take a photograph's shadows down a second time), so what is on the screen is the photograph times its
+  `gain`: match the sides by comparing the same part of each picture. On the full tier a patch with `relief` is raised where the photograph is light (white
   stucco, gilt frames) and every raised point looked up again on the picture, so figures stand before their
   ground and shift against it as one walks; the fast tier keeps the picture flat and loads a smaller one. Where
   an attic is set back, what the camera could not see behind the cornice is carried down from what it saw.
+
+- **A classical building** (`plan-classical.ts`, `plan-ornament.ts`; the National Gallery's Barry Rooms): rooms
+  with their corners cut off (a room's `corner`), columns with modelled Corinthian capitals in an opening (a
+  door's `order`: under a beam or an arch), an entablature with its mouldings (`entablature`), coffered barrel
+  vaults, a dome on spandrels, a lantern over a cove, painted lunettes, gratings in the floor, lamps on a hung
+  track. The mouldings and capitals are geometry; the fast tier builds them with fewer steps.
+- **Daylit rooms** (`RoomStyle.even`): a room whose walls the real daylight fills evenly takes that light on its
+  walls, stone, gilding and ceiling, and leaves the pictures' lamps to the pictures and the floor (the
+  `MUSEUM_NO_SPOTS` variant in `room-shading.ts`). It looks like the photographs, without a pool of light over
+  every frame, and those surfaces skip the lamps' share of the shading.
+- **What a space costs.** Rooms no open door shows are not drawn (`plan-nav.ts`, `suite-runtime.ts`); on the fast
+  tier the rooms take a stand-in environment of their own colours instead of a captured one (`room-env.ts`,
+  `quality.ts` `capturesProbe`), and plain materials share one program, so a building needs about 22 programs to
+  start instead of about 50 (each is a freeze in Firefox). A room of a space may hang up to 200 works
+  (`room-query.ts` `MAX_SPACE_WORKS`), a floor of rooms 120.
 
 - **Rooms that differ** (`layout.ts`): each room has its own width (`SuiteRoom.halfWidth`: the suite's
   `hallWidth` or, now and then, wider) and each doorway its own centre (`Doorway.x`: on the axis or stepped
@@ -260,10 +281,13 @@ Postgres.
   places marked on it; what a space's `photos` and a views file take.
 - `node scripts/pair-shots.mjs <views.json> <photoDir> <shotDir> <prefix> <outDir>`: each photograph beside the
   model's screenshot from the same place.
-- `node scripts/check-space.mjs <slug> [baseUrl]`: a recreated building's plan (every room reached, works on
-  their walls under the cornice, seats clear) and a walk through every door and at every room's walls.
-- `node scripts/fps-space.mjs <slug> [baseUrl]`: frames a second in each room of a recreated building, both
-  graphics tiers (headless: the integrated graphics, a weak laptop).
+- `node scripts/check-space.mjs <slug> [baseUrl] [part]`: a recreated building's plan (every room reached, works
+  on their walls under the cornice, seats clear) and a walk through every door and at every room's walls. A large
+  building takes minutes: run its parts (`1/3`, `2/3`, `3/3`) side by side.
+- `node scripts/fps-space.mjs <slug> [baseUrl] [full|fast|both] [room-id,room-id]`: a frame's cost in each room of
+  a recreated building, by graphics tier (headless: the integrated graphics, a weak laptop). One at a time: two
+  share the card and both read slow.
+- `node scripts/cost-space.mjs`: what of a room costs what (see its header).
 - `node scripts/error-sweep.mjs [baseUrl]`: console-error sweep.
 - `npm run check-layout`: collection and room-navigation checks up to 10,000 works.
 - `npm run test:performance`: painting-upload priority, cancellation and frame pacing; identical hall geometry
